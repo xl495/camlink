@@ -20,15 +20,15 @@ class HomeScreen extends StatelessWidget {
                   _buildHeader(),
                   const SizedBox(height: 28),
                   _RoleCard(
-                    badgeText: '主力拍照手机选这个',
-                    title: '📸 我要拍摄（主机）',
-                    subtitle: '调用多摄原生相机采集高清画质，开启免流量热点或局域网服务，将实时取景投射给另一台手机。',
+                    badgeText: '主力拍照安卓机选这个',
+                    title: '📸 我要拍照（主机投屏）',
+                    subtitle: '直接用你手机自带的「系统原相机」或任意相机 App，低延迟投屏给另一台手机；切出白名单应用自动黑屏防泄密。',
                     accentColor: const Color(0xFFFFD60A),
-                    icon: Icons.camera_enhance_rounded,
+                    icon: Icons.cast_for_education_rounded,
                     features: const <String>[
-                      '12MP/48MP 原片拍照',
-                      '户外免流量热点二维码',
-                      '实时显示构图引导框',
+                      '100% 原相机人像/滤镜/夜景',
+                      '白名单应用隐私黑屏保护',
+                      '悬浮构图框 & 原片自动同步',
                     ],
                     onTap: () {
                       Navigator.of(context).push(
@@ -40,15 +40,15 @@ class HomeScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 18),
                   _RoleCard(
-                    badgeText: '手里的第二台手机选这个',
-                    title: '📱 我要监看（副机）',
-                    subtitle: '扫码一键连入主机热点，超低延迟查看实时取景画面，远程调焦对焦、画框指导构图、防穿帮倒计时拍照。',
+                    badgeText: '手里监看遥控的安卓副机选这个',
+                    title: '📱 我要监看（副机遥控）',
+                    subtitle: '扫码自动连入主机免流量热点，超低延迟看原相机取景；直接点按/滑动屏幕遥控原相机按钮、画站位框、收起防穿帮拍照。',
                     accentColor: const Color(0xFF30D158),
                     icon: Icons.important_devices_rounded,
                     features: const <String>[
-                      '远程快门/变焦/点按对焦',
-                      '画站位框 & 机位口令提示',
-                      '秒看预览 & 存无损原片',
+                      '全触控远程操作原相机',
+                      '标定快门 & 防穿帮倒计时',
+                      '秒看成片 & 存无损原图',
                     ],
                     onTap: () {
                       Navigator.of(context).push(
@@ -70,53 +70,48 @@ class HomeScreen extends StatelessWidget {
   }
 
   Widget _buildHeader() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: <Color>[Color(0xFFFFD60A), Color(0xFFFF9F0A)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
+        Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: <Color>[Color(0xFFFFD60A), Color(0xFFFF9F0A)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(13),
+          ),
+          child: const Icon(
+            Icons.linked_camera_rounded,
+            color: Colors.black,
+            size: 26,
+          ),
+        ),
+        const SizedBox(width: 12),
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'CamLink 双机原相机投屏',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.2,
                 ),
-                borderRadius: BorderRadius.circular(13),
               ),
-              child: const Icon(
-                Icons.linked_camera_rounded,
-                color: Colors.black,
-                size: 26,
+              Text(
+                '双安卓免流量直连 • 白名单隐私投屏 • 原相机全触控遥控',
+                style: TextStyle(
+                  color: Color(0xFF98A0B3),
+                  fontSize: 12,
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    'CamLink 双机实时取景',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.2,
-                    ),
-                  ),
-                  Text(
-                    'iPhone × Android 跨平台无线监视器与帮拍神器',
-                    style: TextStyle(
-                      color: Color(0xFF98A0B3),
-                      fontSize: 12.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
     );
@@ -136,13 +131,13 @@ class HomeScreen extends StatelessWidget {
           Row(
             children: <Widget>[
               Icon(
-                Icons.wifi_tethering_rounded,
-                color: Color(0xFF64D2FF),
+                Icons.shield_outlined,
+                color: Color(0xFF30D158),
                 size: 19,
               ),
               SizedBox(width: 8),
               Text(
-                '户外无 Wi-Fi 直连指南（零流量消耗）',
+                '3 步极速开始（户外无 Wi-Fi 零流量）',
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: 14.5,
@@ -153,9 +148,9 @@ class HomeScreen extends StatelessWidget {
           ),
           SizedBox(height: 10),
           Text(
-            '1. Android 做主机：进入「我要拍摄」点右上角配对码 → 一键开启免流量本地热点，iPhone 扫码即可弹窗自动连入。\n'
-            '2. iPhone 做主机：开启系统「个人热点」并在配对面板填入密码生成一码直连二维码，Android 扫码自动连网并绑定离线路由。\n'
-            '3. 室内同 Wi-Fi：两台手机连同一 Wi-Fi 时，副机无需扫码即可在列表自动发现主机秒连。',
+            '1. 主机点「我要拍照」→ 展示配对码一键开启免流量热点（室内同 Wi-Fi 可免扫码）。\n'
+            '2. 副机点「我要监看」→ 扫码自动连入主机热点。\n'
+            '3. 主机点「开启投屏并打开系统原相机」→ 副机立即看到原相机并可全触控拍照；主机切去微信等非白名单 App 时副机自动黑屏保护隐私。',
             style: TextStyle(
               color: Color(0xFF98A0B3),
               fontSize: 12.5,

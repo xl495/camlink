@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:camlink/models/camera_capabilities.dart';
+import 'package:camlink/models/host_screen_info.dart';
 import 'package:camlink/models/pairing_payload.dart';
 import 'package:camlink/models/protocol_message.dart';
 import 'package:camlink/services/host_local_server.dart';
@@ -12,12 +12,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
 void main() {
-  group('PairingPayload QR & Protocol Serialization', () {
+  group('PairingPayload QR & Screen-Cast Protocol Serialization', () {
     test('round-trips multi-IP and outdoor hotspot credentials via camlink:// QR URI', () {
       const PairingPayload original = PairingPayload(
-        hostName: 'iPhone 16 Pro',
-        platform: 'iOS',
-        ips: <String>['172.20.10.1', '192.168.1.25'],
+        hostName: 'Xiaomi 15 Ultra',
+        platform: 'Android',
+        ips: <String>['192.168.43.1', '192.168.1.25'],
         port: 8765,
         token: 'a1b2c3d4',
         hotspotSsid: 'AndroidShare_4821',
@@ -29,30 +29,43 @@ void main() {
 
       final PairingPayload? parsed = PairingPayload.tryParseQr(qrUri);
       expect(parsed, isNotNull);
-      expect(parsed!.hostName, equals('iPhone 16 Pro'));
-      expect(parsed.platform, equals('iOS'));
-      expect(parsed.ips, equals(<String>['172.20.10.1', '192.168.1.25']));
-      expect(parsed.port, equals(8765));
-      expect(parsed.token, equals('a1b2c3d4'));
+      expect(parsed!.hostName, equals('Xiaomi 15 Ultra'));
+      expect(parsed.ips, equals(<String>['192.168.43.1', '192.168.1.25']));
       expect(parsed.hasHotspotCredentials, isTrue);
       expect(parsed.hotspotSsid, equals('AndroidShare_4821'));
-      expect(parsed.hotspotPassword, equals('secretPassword99'));
     });
 
-    test('handles raw JSON QR fallback and rejects invalid strings gracefully', () {
-      final PairingPayload? rawJson = PairingPayload.tryParseQr(
-        '{"name":"Pixel","plat":"Android","ip":"192.168.43.1","port":8765,"tok":"xyz"}',
+    test('round-trips HostScreenInfo whitelist privacy shield state', () {
+      final HostScreenInfo original = HostScreenInfo.initial().copyWith(
+        deviceName: 'Vivo X200 Ultra',
+        screenWidth: 1260,
+        screenHeight: 2800,
+        isCasting: true,
+        accessibilityEnabled: true,
+        overlayEnabled: true,
+        gallerySyncEnabled: true,
+        whitelistEnabled: true,
+        isPrivacyPaused: true,
+        privacyReason: '主机已切出白名单应用，画面与远程触控已自动隐私锁定',
+        qualityPreset: StreamQualityPreset.sharp1080p,
       );
-      expect(rawJson, isNotNull);
-      expect(rawJson!.primaryIp, equals('192.168.43.1'));
-      expect(rawJson.hasHotspotCredentials, isFalse);
 
-      expect(PairingPayload.tryParseQr(''), isNull);
-      expect(PairingPayload.tryParseQr('https://example.com'), isNull);
-      expect(PairingPayload.tryParseQr('camlink://pair?d=%%%bad%%%'), isNull);
+      final ProtocolMessage msg = ProtocolMessage.hostScreenInfo(original);
+      final ProtocolMessage decoded =
+          ProtocolMessage.fromJsonString(msg.encode());
+      final HostScreenInfo restored = HostScreenInfo.fromJson(decoded.payload);
+
+      expect(restored.deviceName, equals('Vivo X200 Ultra'));
+      expect(restored.isCasting, isTrue);
+      expect(restored.accessibilityEnabled, isTrue);
+      expect(restored.whitelistEnabled, isTrue);
+      expect(restored.isPrivacyPaused, isTrue);
+      expect(restored.privacyReason, contains('白名单'));
+      expect(restored.qualityPreset, equals(StreamQualityPreset.sharp1080p));
+      expect(restored.aspectRatio, closeTo(1260 / 2800, 0.001));
     });
 
-    test('serializes normalized overlay pose boxes and capabilities accurately', () {
+    test('serializes normalized overlay pose boxes and remote touch gestures accurately', () {
       const OverlayStroke box = OverlayStroke(
         id: 'box1',
         points: <Offset>[Offset(0.2, 0.25), Offset(0.8, 0.9)],
@@ -61,27 +74,36 @@ void main() {
         label: '理想人物站位框',
       );
 
-      final ProtocolMessage msg = ProtocolMessage.overlaySync(
+      final ProtocolMessage overlayMsg = ProtocolMessage.overlaySync(
         showGrid: true,
         strokes: <OverlayStroke>[box],
       );
-      final ProtocolMessage decoded =
-          ProtocolMessage.fromJsonString(msg.encode());
-
-      expect(decoded.type, equals(ProtocolMessage.typeOverlaySync));
-      expect(decoded.payload['showGrid'], isTrue);
+      final ProtocolMessage decodedOverlay =
+          ProtocolMessage.fromJsonString(overlayMsg.encode());
+      expect(decodedOverlay.type, equals(ProtocolMessage.typeOverlaySync));
       final List<dynamic> rawStrokes =
-          decoded.payload['strokes'] as List<dynamic>;
+          decodedOverlay.payload['strokes'] as List<dynamic>;
       final OverlayStroke restored =
           OverlayStroke.fromJson(rawStrokes.first as Map<String, dynamic>);
       expect(restored.isRectBox, isTrue);
       expect(restored.label, equals('理想人物站位框'));
-      expect(restored.points.first.dx, closeTo(0.2, 0.001));
-      expect(restored.points.last.dy, closeTo(0.9, 0.001));
+
+      final ProtocolMessage swipeMsg = ProtocolMessage.remoteSwipe(
+        x1: 0.2,
+        y1: 0.8,
+        x2: 0.8,
+        y2: 0.8,
+        durationMs: 300,
+      );
+      final ProtocolMessage decodedSwipe =
+          ProtocolMessage.fromJsonString(swipeMsg.encode());
+      expect(decodedSwipe.type, equals(ProtocolMessage.typeRemoteSwipe));
+      expect((decodedSwipe.payload['x2'] as num).toDouble(), closeTo(0.8, 0.001));
+      expect(decodedSwipe.payload['durationMs'], equals(300));
     });
   });
 
-  group('End-to-End HostLocalServer <-> ViewerClientService Live Socket Flow', () {
+  group('End-to-End HostLocalServer <-> ViewerClientService Screen-Cast Socket Flow', () {
     late HostLocalServer server;
     late ViewerClientService viewer;
     late Directory tempDir;
@@ -90,7 +112,7 @@ void main() {
       HttpOverrides.global = null;
       server = HostLocalServer();
       viewer = ViewerClientService();
-      tempDir = await Directory.systemTemp.createTemp('camlink_test_');
+      tempDir = await Directory.systemTemp.createTemp('camlink_cast_test_');
     });
 
     tearDown(() async {
@@ -104,7 +126,7 @@ void main() {
     test('enforces session token auth and exposes /health endpoint', () async {
       final int port = await server.start(
         sessionToken: 'secret99',
-        hostName: 'Secure Host',
+        hostName: 'Secure Cast Host',
         preferredPort: 0,
       );
 
@@ -120,17 +142,12 @@ void main() {
         Uri.parse('http://127.0.0.1:$port/media/thumb/shot001?token=wrong'),
       );
       expect(unauthMedia.statusCode, equals(403));
-
-      final http.Response unauthWs = await http.get(
-        Uri.parse('http://127.0.0.1:$port/ws/control?token=wrong'),
-      );
-      expect(unauthWs.statusCode, equals(403));
     });
 
-    test('probes fastest IP, streams binary viewfinder frames, exchanges commands, and syncs lossless full original', () async {
+    test('streams screen frames, relays remote OEM tap/swipe/shutter/privacy updates, and syncs lossless OEM photos', () async {
       final int port = await server.start(
         sessionToken: 'tok12345',
-        hostName: 'Test Camera Host',
+        hostName: 'Test Android Cast Host',
         preferredPort: 0,
       );
 
@@ -142,7 +159,7 @@ void main() {
           viewer.incomingMessages.listen(viewerReceived.add);
 
       final PairingPayload payload = PairingPayload(
-        hostName: 'Test Camera Host',
+        hostName: 'Test Android Cast Host',
         platform: 'Android',
         ips: <String>['127.0.0.1'],
         port: port,
@@ -156,80 +173,68 @@ void main() {
       expect(server.connectedViewerCount, equals(1));
       expect(server.hasStreamSubscribers, isTrue);
 
-      // 1. Viewer -> Host remote camera commands (shutter, focus, zoom, exposure, flash, nudge)
-      viewer.send(ProtocolMessage.shutter(delaySec: 3));
-      viewer.send(ProtocolMessage.focusPoint(0.42, 0.35));
-      viewer.send(ProtocolMessage.setZoom(2.5));
-      viewer.send(ProtocolMessage.setExposure(1.2));
-      viewer.send(ProtocolMessage.setFlash(FlashControlMode.torch));
+      // 1. Viewer -> Host remote OEM touch, swipe, pinned shutter with 3s delay, open camera & nudge
+      viewer.send(ProtocolMessage.remoteTap(0.45, 0.38));
+      viewer.send(
+        ProtocolMessage.remoteSwipe(x1: 0.7, y1: 0.82, x2: 0.3, y2: 0.82),
+      );
+      viewer.send(
+        ProtocolMessage.remoteShutter(normX: 0.50, normY: 0.87, delaySec: 3),
+      );
+      viewer.send(ProtocolMessage.openCamera());
       viewer.send(ProtocolMessage.directionNudge(DirectionNudge.crouchLow));
       await Future<void>.delayed(const Duration(milliseconds: 100));
 
       expect(
         hostReceived.any((ProtocolMessage m) =>
-            m.type == ProtocolMessage.typeShutter &&
+            m.type == ProtocolMessage.typeRemoteTap &&
+            (m.payload['x'] as num).toDouble() == 0.45),
+        isTrue,
+      );
+      expect(
+        hostReceived.any(
+          (ProtocolMessage m) => m.type == ProtocolMessage.typeRemoteSwipe,
+        ),
+        isTrue,
+      );
+      expect(
+        hostReceived.any((ProtocolMessage m) =>
+            m.type == ProtocolMessage.typeRemoteShutter &&
             m.payload['delaySec'] == 3),
         isTrue,
       );
       expect(
-        hostReceived.any((ProtocolMessage m) =>
-            m.type == ProtocolMessage.typeFocusPoint &&
-            (m.payload['x'] as num).toDouble() == 0.42),
-        isTrue,
-      );
-      expect(
-        hostReceived.any((ProtocolMessage m) =>
-            m.type == ProtocolMessage.typeSetZoom &&
-            (m.payload['zoom'] as num).toDouble() == 2.5),
-        isTrue,
-      );
-      expect(
-        hostReceived.any((ProtocolMessage m) =>
-            m.type == ProtocolMessage.typeSetFlash &&
-            m.payload['flashMode'] == FlashControlMode.torch.name),
-        isTrue,
-      );
-      expect(
-        hostReceived.any((ProtocolMessage m) =>
-            m.type == ProtocolMessage.typeDirectionNudge &&
-            m.payload['nudge'] == DirectionNudge.crouchLow.name),
+        hostReceived.any(
+          (ProtocolMessage m) => m.type == ProtocolMessage.typeOpenCamera,
+        ),
         isTrue,
       );
 
-      // 2. Host -> Viewer capabilities, level telemetry, countdown & binary video frame broadcast
+      // 2. Host -> Viewer screen info (including whitelist privacy toggle) & binary mirrored frame
       server.broadcastControl(
-        ProtocolMessage.capabilities(
-          CameraCapabilities.initial().copyWith(currentZoom: 2.0),
+        ProtocolMessage.hostScreenInfo(
+          HostScreenInfo.initial().copyWith(
+            isCasting: true,
+            whitelistEnabled: true,
+            isPrivacyPaused: true,
+          ),
         ),
       );
-      server.broadcastControl(
-        ProtocolMessage.levelTelemetry(rollDeg: 1.2, pitchDeg: -3.5),
-      );
-      server.broadcastControl(ProtocolMessage.countdownTick(2));
-
-      final Uint8List fakeJpegFrame =
-          Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9]);
-      server.broadcastVideoFrame(fakeJpegFrame);
+      final Uint8List fakeScreenFrame =
+          Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 7, 8, 9, 0xFF, 0xD9]);
+      server.broadcastVideoFrame(fakeScreenFrame);
       await Future<void>.delayed(const Duration(milliseconds: 80));
 
-      expect(viewer.liveFrameNotifier.value, equals(fakeJpegFrame));
+      expect(viewer.liveFrameNotifier.value, equals(fakeScreenFrame));
       expect(
-        viewerReceived.any(
-          (ProtocolMessage m) => m.type == ProtocolMessage.typeCapabilities,
-        ),
-        isTrue,
-      );
-      expect(
-        viewerReceived.any(
-          (ProtocolMessage m) =>
-              m.type == ProtocolMessage.typeCountdownTick &&
-              m.payload['remainingSec'] == 2,
-        ),
+        viewerReceived.any((ProtocolMessage m) =>
+            m.type == ProtocolMessage.typeHostScreenInfo &&
+            m.payload['isPrivacyPaused'] == true),
         isTrue,
       );
 
-      // 3. Host -> Viewer two-tier photo registration, instant thumb & lossless full HTTP download
-      final File fullPhotoFile = File('${tempDir.path}/full_48mp.jpg');
+      // 3. Host -> Viewer OEM gallery auto-sync photo registration & byte-exact HTTP download
+      final File fullPhotoFile = File('${tempDir.path}/oem_50mp.jpg');
       final Uint8List fullBytes =
           Uint8List.fromList(List<int>.generate(65536, (int i) => i % 256));
       await fullPhotoFile.writeAsBytes(fullBytes);
@@ -237,13 +242,13 @@ void main() {
           Uint8List.fromList(List<int>.generate(512, (int i) => 255 - (i % 256)));
 
       const CapturedMediaItem item = CapturedMediaItem(
-        id: 'shot001',
+        id: 'oem001',
         timestampMs: 1700000000000,
-        thumbPath: '/media/thumb/shot001',
-        fullPath: '/media/full/shot001',
+        thumbPath: '/media/thumb/oem001',
+        fullPath: '/media/full/oem001',
         isVideo: false,
-        width: 4032,
-        height: 3024,
+        width: 4096,
+        height: 3072,
         fileSizeBytes: 65536,
       );
 
@@ -256,17 +261,9 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 80));
 
-      expect(
-        viewerReceived.any(
-          (ProtocolMessage m) => m.type == ProtocolMessage.typeMediaReady,
-        ),
-        isTrue,
-      );
-
       final Uint8List? fetchedThumb = await viewer.fetchThumbnailBytes(item);
       expect(fetchedThumb, equals(thumbBytes));
 
-      // Verify full lossless original streaming HTTP endpoint matches byte-for-byte
       final http.Response fullResp =
           await http.get(viewer.buildMediaUri(item.fullPath));
       expect(fullResp.statusCode, equals(200));

@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:ui';
 
-import 'camera_capabilities.dart';
+import 'host_screen_info.dart';
 
-/// Preset direction nudges that the Viewer can send with one tap to guide
-/// the person holding the Host phone.
+/// Preset direction nudges that the Viewer can send with one tap to pop up as
+/// a floating capsule right on top of the Host's native OEM Camera app.
 enum DirectionNudge {
   moveUp('⬆️ 手机抬高一点'),
   crouchLow('⬇️ 蹲低一点仰拍'),
@@ -19,8 +19,8 @@ enum DirectionNudge {
   final String label;
 }
 
-/// A normalized `[0..1] x [0..1]` stroke or rectangle drawn on the Viewer's
-/// viewfinder and projected live onto the Host's camera screen.
+/// A normalized `[0..1] x [0..1]` pose box or guide arrow drawn on the Viewer's
+/// mirrored screen and projected live onto the Host's floating overlay.
 class OverlayStroke {
   const OverlayStroke({
     required this.id,
@@ -73,8 +73,9 @@ class OverlayStroke {
   }
 }
 
-/// Metadata pushed immediately (<300ms) after the Host takes a photo/video so
-/// the Viewer can preview the shot and optionally pull the lossless original.
+/// Metadata pushed automatically whenever the Host's native OEM Camera app
+/// saves a new photo into Android MediaStore so the Viewer gets an instant
+/// preview and can pull the full lossless original.
 class CapturedMediaItem {
   const CapturedMediaItem({
     required this.id,
@@ -123,8 +124,7 @@ class CapturedMediaItem {
   }
 }
 
-/// Envelope for all bidirectional JSON control messages sent over Local
-/// WebSocket or WebRTC `RTCDataChannel`.
+/// Envelope for all bidirectional JSON control messages sent over Local WebSocket.
 class ProtocolMessage {
   const ProtocolMessage({
     required this.type,
@@ -141,37 +141,26 @@ class ProtocolMessage {
     );
   }
 
-  // --- Message Type Constants ---
+  // --- Session & Telemetry ---
   static const String typeHello = 'hello';
-  static const String typeCapabilities = 'capabilities';
+  static const String typeHostScreenInfo = 'host_screen_info';
   static const String typePing = 'ping';
   static const String typePong = 'pong';
 
-  // Camera control commands (Viewer -> Host)
-  static const String typeShutter = 'cmd_shutter';
-  static const String typeSwitchCamera = 'cmd_switch_camera';
-  static const String typeSetZoom = 'cmd_set_zoom';
-  static const String typeFocusPoint = 'cmd_focus_point';
-  static const String typeSetExposure = 'cmd_set_exposure';
-  static const String typeSetFlash = 'cmd_set_flash';
-  static const String typeSetCaptureMode = 'cmd_set_capture_mode';
+  // --- Remote Screen Touch & OEM Camera Commands (Viewer -> Host) ---
+  static const String typeRemoteTap = 'cmd_remote_tap';
+  static const String typeRemoteSwipe = 'cmd_remote_swipe';
+  static const String typeRemoteShutter = 'cmd_remote_shutter';
+  static const String typeOpenCamera = 'cmd_open_camera';
   static const String typeSetStreamQuality = 'cmd_set_stream_quality';
-  static const String typeSetStreamEngine = 'cmd_set_stream_engine';
 
-  // Composition guidance & anti-awkward countdown sync
+  // --- Floating Composition Guidance & Anti-Awkward Countdown ---
   static const String typeOverlaySync = 'overlay_sync';
   static const String typeDirectionNudge = 'direction_nudge';
   static const String typeCountdownTick = 'countdown_tick';
-  static const String typeLevelTelemetry = 'level_telemetry';
 
-  // Media sync notifications
+  // --- Auto Gallery Photo Sync ---
   static const String typeMediaReady = 'media_ready';
-
-  // Offline WebRTC signaling messages
-  static const String typeRtcRequestOffer = 'rtc_request_offer';
-  static const String typeRtcOffer = 'rtc_offer';
-  static const String typeRtcAnswer = 'rtc_answer';
-  static const String typeRtcCandidate = 'rtc_candidate';
 
   final String type;
   final Map<String, dynamic> payload;
@@ -181,42 +170,58 @@ class ProtocolMessage {
         'payload': payload,
       });
 
-  // --- Convenient Builders ---
-  static ProtocolMessage capabilities(CameraCapabilities caps) =>
-      ProtocolMessage(type: typeCapabilities, payload: caps.toJson());
+  // --- Builders ---
+  static ProtocolMessage hostScreenInfo(HostScreenInfo info) =>
+      ProtocolMessage(type: typeHostScreenInfo, payload: info.toJson());
 
-  static ProtocolMessage shutter({int delaySec = 0}) => ProtocolMessage(
-        type: typeShutter,
-        payload: <String, dynamic>{'delaySec': delaySec},
-      );
-
-  static ProtocolMessage focusPoint(double normX, double normY) =>
+  static ProtocolMessage remoteTap(double normX, double normY) =>
       ProtocolMessage(
-        type: typeFocusPoint,
+        type: typeRemoteTap,
         payload: <String, dynamic>{
           'x': normX.clamp(0.0, 1.0),
           'y': normY.clamp(0.0, 1.0),
         },
       );
 
-  static ProtocolMessage setZoom(double zoom) => ProtocolMessage(
-        type: typeSetZoom,
-        payload: <String, dynamic>{'zoom': zoom},
+  static ProtocolMessage remoteSwipe({
+    required double x1,
+    required double y1,
+    required double x2,
+    required double y2,
+    int durationMs = 260,
+  }) =>
+      ProtocolMessage(
+        type: typeRemoteSwipe,
+        payload: <String, dynamic>{
+          'x1': x1.clamp(0.0, 1.0),
+          'y1': y1.clamp(0.0, 1.0),
+          'x2': x2.clamp(0.0, 1.0),
+          'y2': y2.clamp(0.0, 1.0),
+          'durationMs': durationMs.clamp(80, 1200),
+        },
       );
 
-  static ProtocolMessage setExposure(double ev) => ProtocolMessage(
-        type: typeSetExposure,
-        payload: <String, dynamic>{'ev': ev},
+  static ProtocolMessage remoteShutter({
+    required double normX,
+    required double normY,
+    int delaySec = 0,
+  }) =>
+      ProtocolMessage(
+        type: typeRemoteShutter,
+        payload: <String, dynamic>{
+          'x': normX.clamp(0.0, 1.0),
+          'y': normY.clamp(0.0, 1.0),
+          'delaySec': delaySec,
+        },
       );
 
-  static ProtocolMessage setFlash(FlashControlMode mode) => ProtocolMessage(
-        type: typeSetFlash,
-        payload: <String, dynamic>{'flashMode': mode.name},
-      );
+  static ProtocolMessage openCamera() =>
+      const ProtocolMessage(type: typeOpenCamera);
 
-  static ProtocolMessage setCaptureMode(CaptureMode mode) => ProtocolMessage(
-        type: typeSetCaptureMode,
-        payload: <String, dynamic>{'captureMode': mode.name},
+  static ProtocolMessage setStreamQuality(StreamQualityPreset preset) =>
+      ProtocolMessage(
+        type: typeSetStreamQuality,
+        payload: <String, dynamic>{'preset': preset.name},
       );
 
   static ProtocolMessage overlaySync({
@@ -240,18 +245,6 @@ class ProtocolMessage {
   static ProtocolMessage countdownTick(int remainingSec) => ProtocolMessage(
         type: typeCountdownTick,
         payload: <String, dynamic>{'remainingSec': remainingSec},
-      );
-
-  static ProtocolMessage levelTelemetry({
-    required double rollDeg,
-    required double pitchDeg,
-  }) =>
-      ProtocolMessage(
-        type: typeLevelTelemetry,
-        payload: <String, dynamic>{
-          'rollDeg': rollDeg,
-          'pitchDeg': pitchDeg,
-        },
       );
 
   static ProtocolMessage mediaReady(CapturedMediaItem item) => ProtocolMessage(

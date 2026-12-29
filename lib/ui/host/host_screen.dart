@@ -1,13 +1,10 @@
-import 'package:camera/camera.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../models/camera_capabilities.dart';
+import '../../models/host_screen_info.dart';
 import '../../state/host_session_controller.dart';
-import '../widgets/composition_overlay.dart';
-import '../widgets/nudge_banner.dart';
 import 'host_pairing_sheet.dart';
+import 'host_whitelist_sheet.dart';
 
 class HostScreen extends ConsumerStatefulWidget {
   const HostScreen({super.key});
@@ -16,8 +13,26 @@ class HostScreen extends ConsumerStatefulWidget {
   ConsumerState<HostScreen> createState() => _HostScreenState();
 }
 
-class _HostScreenState extends ConsumerState<HostScreen> {
-  double _baseScaleZoom = 1.0;
+class _HostScreenState extends ConsumerState<HostScreen>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(hostSessionProvider.notifier).refreshPermissionsAndNetwork();
+    }
+  }
 
   void _openPairingSheet() {
     showModalBottomSheet<void>(
@@ -28,418 +43,252 @@ class _HostScreenState extends ConsumerState<HostScreen> {
     );
   }
 
+  void _openWhitelistSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const HostWhitelistSheet(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final HostSessionState state = ref.watch(hostSessionProvider);
     final HostSessionController controller =
         ref.read(hostSessionProvider.notifier);
+    final HostScreenInfo info = state.screenInfo;
 
     return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(
-        child: Column(
-          children: <Widget>[
-            _buildTopBar(state, controller),
-            Expanded(
-              child: Center(
-                child: _buildViewfinderArea(state, controller),
-              ),
-            ),
-            _buildBottomDeck(state, controller),
-          ],
+      backgroundColor: const Color(0xFF0A0C10),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF0A0C10),
+        foregroundColor: Colors.white,
+        title: const Text(
+          '📸 拍照主机控制台',
+          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
         ),
-      ),
-    );
-  }
-
-  Widget _buildTopBar(
-    HostSessionState state,
-    HostSessionController controller,
-  ) {
-    final bool hasViewers = state.connectedViewers > 0;
-    final bool isWebRtc =
-        state.capabilities.streamMode == StreamEngineMode.webrtcHardware;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Row(
-        children: <Widget>[
-          IconButton(
-            onPressed: () => Navigator.of(context).pop(),
-            icon: const Icon(Icons.arrow_back_ios_new_rounded),
-            color: Colors.white,
-          ),
-          // Connection & QR Pill
-          InkWell(
-            onTap: _openPairingSheet,
-            borderRadius: BorderRadius.circular(22),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: BoxDecoration(
-                color: hasViewers
-                    ? const Color(0xFF30D158).withValues(alpha: 0.2)
-                    : const Color(0xFFFFD60A).withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: hasViewers
-                      ? const Color(0xFF30D158)
-                      : const Color(0xFFFFD60A),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    hasViewers
-                        ? Icons.sensors_rounded
-                        : Icons.qr_code_2_rounded,
-                    size: 16,
-                    color: hasViewers
-                        ? const Color(0xFF30D158)
-                        : const Color(0xFFFFD60A),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    hasViewers
-                        ? '已连 ${state.connectedViewers} 台副机'
-                        : '展示连接码',
-                    style: TextStyle(
-                      color: hasViewers
-                          ? const Color(0xFF30D158)
-                          : const Color(0xFFFFD60A),
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const Spacer(),
-          if (state.overlayStrokes.isNotEmpty)
-            IconButton(
-              tooltip: '清除副机涂鸦框',
-              onPressed: controller.clearOverlayStrokes,
-              icon: const Icon(
-                Icons.layers_clear_rounded,
-                color: Color(0xFFFFD60A),
-              ),
-            ),
-          IconButton(
-            tooltip: isWebRtc ? '切换回全像素原片模式' : '切换至 WebRTC 硬件编码+语音对讲',
-            onPressed: () {
-              controller.setStreamEngineMode(
-                isWebRtc
-                    ? StreamEngineMode.proPhotoStream
-                    : StreamEngineMode.webrtcHardware,
-              );
-            },
-            icon: Icon(
-              isWebRtc ? Icons.record_voice_over_rounded : Icons.hd_rounded,
-              color: isWebRtc ? const Color(0xFF64D2FF) : Colors.white70,
-            ),
-          ),
-          if (state.capabilities.hasFlash)
-            IconButton(
-              tooltip: '闪光灯 (${state.capabilities.flashMode.name})',
-              onPressed: () {
-                final List<FlashControlMode> modes = FlashControlMode.values;
-                final int nextIdx =
-                    (modes.indexOf(state.capabilities.flashMode) + 1) %
-                        modes.length;
-                controller.setFlashMode(modes[nextIdx]);
-              },
-              icon: Icon(
-                _flashIcon(state.capabilities.flashMode),
-                color: state.capabilities.flashMode == FlashControlMode.off
-                    ? Colors.white70
+        actions: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: ActionChip(
+              backgroundColor: state.connectedViewers > 0
+                  ? const Color(0xFF30D158).withValues(alpha: 0.2)
+                  : const Color(0xFFFFD60A).withValues(alpha: 0.2),
+              side: BorderSide(
+                color: state.connectedViewers > 0
+                    ? const Color(0xFF30D158)
                     : const Color(0xFFFFD60A),
               ),
+              avatar: Icon(
+                state.connectedViewers > 0
+                    ? Icons.sensors_rounded
+                    : Icons.qr_code_2_rounded,
+                size: 16,
+                color: state.connectedViewers > 0
+                    ? const Color(0xFF30D158)
+                    : const Color(0xFFFFD60A),
+              ),
+              label: Text(
+                state.connectedViewers > 0
+                    ? '已连 ${state.connectedViewers} 台副机'
+                    : '展示配对码',
+                style: TextStyle(
+                  color: state.connectedViewers > 0
+                      ? const Color(0xFF30D158)
+                      : const Color(0xFFFFD60A),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              onPressed: _openPairingSheet,
             ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildViewfinderArea(
-    HostSessionState state,
-    HostSessionController controller,
-  ) {
-    if (state.isInitializing) {
-      return const Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          CircularProgressIndicator(color: Color(0xFFFFD60A)),
-          SizedBox(height: 14),
-          Text(
-            '正在启动多摄原生相机与本地直连服务...',
-            style: TextStyle(color: Colors.white70, fontSize: 13),
           ),
         ],
-      );
-    }
-
-    final bool isWebRtc =
-        state.capabilities.streamMode == StreamEngineMode.webrtcHardware;
-    final CameraController? camCtrl = controller.cameraController;
-
-    Widget previewContent;
-    if (isWebRtc) {
-      previewContent = RTCVideoView(
-        controller.webrtcService.localRenderer,
-        mirror: state.capabilities.isFrontCamera,
-        objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-      );
-    } else if (camCtrl != null && camCtrl.value.isInitialized) {
-      previewContent = CameraPreview(camCtrl);
-    } else {
-      previewContent = Container(
-        color: const Color(0xFF141821),
-        padding: const EdgeInsets.all(24),
-        alignment: Alignment.center,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const Icon(
-              Icons.videocam_off_rounded,
-              color: Colors.white38,
-              size: 46,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              state.errorMessage ?? '未检测到相机画面',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.tonalIcon(
-              onPressed: _openPairingSheet,
-              icon: const Icon(Icons.qr_code_rounded),
-              label: const Text('打开配对二维码'),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final double aspect = state.capabilities.previewAspectRatio > 0
-        ? state.capabilities.previewAspectRatio
-        : (3 / 4);
-
-    return AspectRatio(
-      aspectRatio: aspect,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: (TapUpDetails details) {
-                final double nx =
-                    details.localPosition.dx / constraints.maxWidth;
-                final double ny =
-                    details.localPosition.dy / constraints.maxHeight;
-                controller.setFocusAndExposurePoint(Offset(nx, ny));
-              },
-              onScaleStart: (_) {
-                _baseScaleZoom = state.capabilities.currentZoom;
-              },
-              onScaleUpdate: (ScaleUpdateDetails details) {
-                if (details.pointerCount >= 2) {
-                  controller.setZoom(_baseScaleZoom * details.scale);
-                }
-              },
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  previewContent,
-                  CompositionOverlay(
-                    showGrid: state.showGrid,
-                    showSpiritLevel: true,
-                    strokes: state.overlayStrokes,
-                    rollDeg: state.rollDeg,
-                    focusPoint: state.lastFocusPoint,
-                    countdownRemaining: state.countdownRemaining,
-                  ),
-                  // Prominent Nudge Banner from Viewer
-                  Positioned(
-                    top: 18,
-                    left: 16,
-                    right: 16,
-                    child: Center(
-                      child: NudgeBanner(nudge: state.activeNudge),
-                    ),
-                  ),
-                  if (state.capabilities.isRecordingVideo)
-                    Positioned(
-                      top: 14,
-                      right: 14,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFF453A),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(Icons.fiber_manual_record,
-                                color: Colors.white, size: 12),
-                            SizedBox(width: 4),
-                            Text(
-                              'REC',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            );
-          },
-        ),
       ),
+      body: state.isInitializing
+          ? const Center(
+              child: CircularProgressIndicator(color: Color(0xFFFFD60A)),
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
+              children: <Widget>[
+                _buildHeroCastCard(state, info, controller),
+                const SizedBox(height: 16),
+                _buildWhitelistPrivacyCard(state, info, controller),
+                const SizedBox(height: 16),
+                _buildPermissionsChecklistCard(info, controller),
+                const SizedBox(height: 16),
+                _buildQualityAndHotspotCard(state, info, controller),
+                if (state.errorMessage != null) ...<Widget>[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF453A).withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFFF453A)),
+                    ),
+                    child: Text(
+                      state.errorMessage!,
+                      style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                    ),
+                  ),
+                ],
+              ],
+            ),
     );
   }
 
-  Widget _buildBottomDeck(
+  Widget _buildHeroCastCard(
     HostSessionState state,
+    HostScreenInfo info,
     HostSessionController controller,
   ) {
-    final CameraCapabilities caps = state.capabilities;
+    final bool casting = info.isCasting;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
-      color: Colors.black,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: casting
+              ? const <Color>[Color(0xFF132A1E), Color(0xFF101820)]
+              : const <Color>[Color(0xFF1B1F2B), Color(0xFF121620)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: casting
+              ? const Color(0xFF30D158).withValues(alpha: 0.6)
+              : const Color(0xFFFFD60A).withValues(alpha: 0.35),
+          width: 1.3,
+        ),
+      ),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          // Preset optical zoom buttons
           Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: caps.presetZooms.map((double z) {
-              final bool selected = (caps.currentZoom - z).abs() < 0.15;
-              final String label =
-                  z == z.roundToDouble() ? '${z.toInt()}x' : '${z.toStringAsFixed(1)}x';
-              return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 5),
-                child: InkWell(
-                  onTap: () => controller.setZoom(z),
-                  borderRadius: BorderRadius.circular(18),
-                  child: Container(
-                    width: 38,
-                    height: 38,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: selected
-                          ? const Color(0xFFFFD60A)
-                          : Colors.white.withValues(alpha: 0.14),
-                    ),
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        color: selected ? Colors.black : Colors.white,
-                        fontSize: 12,
+            children: <Widget>[
+              Icon(
+                casting ? Icons.cast_connected_rounded : Icons.cast_rounded,
+                color: casting
+                    ? const Color(0xFF30D158)
+                    : const Color(0xFFFFD60A),
+                size: 28,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      casting ? '原相机投屏运行中' : '准备投屏系统原相机',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                  ),
+                    Text(
+                      casting
+                          ? '已连接 ${state.connectedViewers} 台副机 • 已同步 ${state.syncedPhotoCount} 张原相机成片'
+                          : '100% 保留系统原相机的人像、滤镜、夜景与多摄专业设置',
+                      style: const TextStyle(
+                        color: Color(0xFF98A0B3),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
                 ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 12),
-          // Photo / Video mode tabs
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              _modeLabel(
-                label: '拍照',
-                selected: caps.captureMode == CaptureMode.photo,
-                onTap: () => controller.setCaptureMode(CaptureMode.photo),
-              ),
-              const SizedBox(width: 24),
-              _modeLabel(
-                label: '录像',
-                selected: caps.captureMode == CaptureMode.video,
-                onTap: () => controller.setCaptureMode(CaptureMode.video),
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          // Shutter + Thumbnail + Camera Flip Row
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: <Widget>[
-              // Last captured thumbnail or QR shortcut
-              InkWell(
-                onTap: _openPairingSheet,
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  width: 50,
-                  height: 50,
-                  decoration: BoxDecoration(
-                    color: Colors.white12,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white24),
-                    image: state.lastCapturedThumb != null &&
-                            state.lastCapturedThumb!.isNotEmpty
-                        ? DecorationImage(
-                            image: MemoryImage(state.lastCapturedThumb!),
-                            fit: BoxFit.cover,
-                          )
-                        : null,
+          const SizedBox(height: 18),
+          if (!casting)
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFFFD60A),
+                  foregroundColor: Colors.black,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
                   ),
-                  child: state.lastCapturedThumb == null ||
-                          state.lastCapturedThumb!.isEmpty
-                      ? const Icon(Icons.qr_code_rounded, color: Colors.white70)
-                      : null,
+                ),
+                onPressed: () => controller.startScreenCast(openCamera: true),
+                icon: const Icon(Icons.play_arrow_rounded, size: 24),
+                label: const Text(
+                  '开启投屏并打开系统原相机',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
                 ),
               ),
-              // Main Shutter Button
-              GestureDetector(
-                onTap: () => controller.triggerShutter(),
-                child: Container(
-                  width: 74,
-                  height: 74,
-                  padding: const EdgeInsets.all(5),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 3.5),
-                  ),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    decoration: BoxDecoration(
-                      color: caps.captureMode == CaptureMode.video
-                          ? const Color(0xFFFF453A)
-                          : Colors.white,
-                      borderRadius: BorderRadius.circular(
-                        caps.isRecordingVideo ? 12 : 40,
+            )
+          else
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: SizedBox(
+                    height: 48,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF30D158),
+                        foregroundColor: Colors.black,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: controller.openSystemCamera,
+                      icon: const Icon(Icons.camera_alt_rounded),
+                      label: const Text(
+                        '切回原相机',
+                        style: TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ),
                   ),
                 ),
-              ),
-              // Flip Camera Button
-              IconButton.filledTonal(
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.white12,
-                  fixedSize: const Size(50, 50),
+                const SizedBox(width: 10),
+                SizedBox(
+                  height: 48,
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFFF453A).withValues(alpha: 0.2),
+                      foregroundColor: const Color(0xFFFF453A),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: controller.stopScreenCast,
+                    icon: const Icon(Icons.stop_rounded),
+                    label: const Text(
+                      '停止投屏',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
                 ),
-                onPressed:
-                    caps.hasFrontCamera ? controller.switchCamera : null,
-                icon: const Icon(
-                  Icons.cameraswitch_rounded,
-                  color: Colors.white,
+              ],
+            ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white24),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: _openPairingSheet,
+                  icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                  label: Text(
+                    state.isProgrammaticHotspotActive
+                        ? '免流量热点已开 (查看二维码)'
+                        : '配对二维码 / 户外热点',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
                 ),
               ),
             ],
@@ -449,31 +298,277 @@ class _HostScreenState extends ConsumerState<HostScreen> {
     );
   }
 
-  Widget _modeLabel({
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Text(
-        label,
-        style: TextStyle(
-          color: selected ? const Color(0xFFFFD60A) : Colors.white54,
-          fontSize: 13.5,
-          fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-          letterSpacing: 1.0,
+  Widget _buildWhitelistPrivacyCard(
+    HostSessionState state,
+    HostScreenInfo info,
+    HostSessionController controller,
+  ) {
+    final List<String> allowedNames = state.installedApps
+        .where((a) => state.whitelistedPackages.contains(a.packageName))
+        .map((a) => a.label)
+        .take(5)
+        .toList();
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141821),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: info.whitelistEnabled
+              ? const Color(0xFF30D158).withValues(alpha: 0.4)
+              : Colors.white12,
         ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.shield_rounded,
+                color: Color(0xFF30D158),
+                size: 22,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '白名单应用隐私保护',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Switch(
+                value: info.whitelistEnabled,
+                activeThumbColor: const Color(0xFF30D158),
+                onChanged: controller.setWhitelistEnabled,
+              ),
+            ],
+          ),
+          const Text(
+            '开启后，只有下方白名单内的相机 App 才会投屏；切到微信、相册或桌面时副机自动黑屏并锁定远程触控，防止隐私外泄。',
+            style: TextStyle(
+              color: Color(0xFF98A0B3),
+              fontSize: 12,
+              height: 1.45,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: <Widget>[
+              for (final String name in allowedNames)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF30D158).withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '✓ $name',
+                    style: const TextStyle(
+                      color: Color(0xFF30D158),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              if (state.whitelistedPackages.length > allowedNames.length)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white10,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '+${state.whitelistedPackages.length - allowedNames.length} 个应用',
+                    style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF1E2636),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: _openWhitelistSheet,
+              icon: const Icon(Icons.checklist_rounded, size: 18),
+              label: Text(
+                '管理白名单应用（已选 ${state.whitelistedPackages.length} 个）',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  IconData _flashIcon(FlashControlMode mode) {
-    return switch (mode) {
-      FlashControlMode.off => Icons.flash_off_rounded,
-      FlashControlMode.auto => Icons.flash_auto_rounded,
-      FlashControlMode.always => Icons.flash_on_rounded,
-      FlashControlMode.torch => Icons.highlight_rounded,
-    };
+  Widget _buildPermissionsChecklistCard(
+    HostScreenInfo info,
+    HostSessionController controller,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141821),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text(
+            '推荐系统权限自检（一次授权长期生效）',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 14.5,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _permRow(
+            title: '无障碍服务（远程触控原相机 + 白名单监测）',
+            subtitle: info.accessibilityEnabled
+                ? '已开启：副机可直接点按原相机，且切出白名单自动黑屏'
+                : '未开启：请去无障碍列表开启「CamLink 原相机遥控与白名单保护」',
+            granted: info.accessibilityEnabled,
+            onTap: controller.openAccessibilitySettings,
+          ),
+          const Divider(color: Colors.white10, height: 18),
+          _permRow(
+            title: '悬浮窗权限（构图框 & 机位提示浮在原相机上方）',
+            subtitle: info.overlayEnabled
+                ? '已开启：副机画的站位框、箭头和倒计时会直接浮在原相机上'
+                : '未开启：点击授权悬浮显示在其它应用上层',
+            granted: info.overlayEnabled,
+            onTap: controller.openOverlaySettings,
+          ),
+          const Divider(color: Colors.white10, height: 18),
+          _permRow(
+            title: '系统相册权限（原相机拍完自动同步给副机）',
+            subtitle: info.gallerySyncEnabled
+                ? '已开启：原相机刚出片即刻传预览图到副机检查表情'
+                : '未开启：点击授权读取系统新拍摄照片',
+            granted: info.gallerySyncEnabled,
+            onTap: controller.requestGalleryPermission,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _permRow({
+    required String title,
+    required String subtitle,
+    required bool granted,
+    required VoidCallback onTap,
+  }) {
+    return Row(
+      children: <Widget>[
+        Icon(
+          granted ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+          color: granted ? const Color(0xFF30D158) : const Color(0xFFFFD60A),
+          size: 22,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                title,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: const TextStyle(
+                  color: Color(0xFF98A0B3),
+                  fontSize: 11.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        TextButton(
+          onPressed: onTap,
+          child: Text(
+            granted ? '已就绪' : '去开启',
+            style: TextStyle(
+              color: granted ? const Color(0xFF30D158) : const Color(0xFFFFD60A),
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildQualityAndHotspotCard(
+    HostSessionState state,
+    HostScreenInfo info,
+    HostSessionController controller,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141821),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text(
+            '投屏清晰度档位',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 10),
+          SegmentedButton<StreamQualityPreset>(
+            segments: StreamQualityPreset.values
+                .map(
+                  (StreamQualityPreset p) => ButtonSegment<StreamQualityPreset>(
+                    value: p,
+                    label: Text(
+                      p.label,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                )
+                .toList(),
+            selected: <StreamQualityPreset>{info.qualityPreset},
+            onSelectionChanged: (Set<StreamQualityPreset> set) {
+              if (set.isNotEmpty) {
+                controller.setQualityPreset(set.first);
+              }
+            },
+          ),
+        ],
+      ),
+    );
   }
 }

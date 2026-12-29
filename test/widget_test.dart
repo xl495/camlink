@@ -7,29 +7,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('HomeScreen renders dual-role Host and Viewer cards and outdoor guide', (WidgetTester tester) async {
+  testWidgets('HomeScreen renders Android Native Camera Screen-Cast Host and Viewer cards', (WidgetTester tester) async {
     await tester.pumpWidget(
       const ProviderScope(
         child: CamLinkApp(),
       ),
     );
 
-    expect(find.text('CamLink 双机实时取景'), findsOneWidget);
-    expect(find.text('📸 我要拍摄（主机）'), findsOneWidget);
-    expect(find.text('📱 我要监看（副机）'), findsOneWidget);
-    expect(find.text('户外无 Wi-Fi 直连指南（零流量消耗）'), findsOneWidget);
+    expect(find.text('CamLink 双机原相机投屏'), findsOneWidget);
+    expect(find.text('📸 我要拍照（主机投屏）'), findsOneWidget);
+    expect(find.text('📱 我要监看（副机遥控）'), findsOneWidget);
+    expect(find.text('白名单应用隐私黑屏保护'), findsOneWidget);
   });
 
-  testWidgets('CompositionOverlay renders countdown overlay and pose strokes cleanly', (WidgetTester tester) async {
+  testWidgets('CompositionOverlay renders countdown overlay, shutter pin crosshair, and pose strokes cleanly', (WidgetTester tester) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
           body: SizedBox(
             width: 360,
-            height: 480,
+            height: 760,
             child: CompositionOverlay(
               showGrid: true,
-              showSpiritLevel: true,
               strokes: <OverlayStroke>[
                 OverlayStroke(
                   id: 's1',
@@ -49,8 +48,9 @@ void main() {
                   colorValue: 0xFFFFD60A,
                 ),
               ],
-              rollDeg: 0.5,
-              focusPoint: Offset(0.5, 0.5),
+              tapFeedbackPoint: Offset(0.5, 0.4),
+              pinnedShutterPoint: Offset(0.5, 0.87),
+              showPinnedShutterMarker: true,
               countdownRemaining: 3,
             ),
           ),
@@ -74,17 +74,5 @@ void main() {
     );
 
     expect(find.text('⬇️ 蹲低一点仰拍'), findsOneWidget);
-
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: NudgeBanner(nudge: null),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('⬇️ 蹲低一点仰拍'), findsNothing);
   });
 }

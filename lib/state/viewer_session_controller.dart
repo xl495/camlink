@@ -6,22 +6,26 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gal/gal.dart';
 import 'package:uuid/uuid.dart';
 
-import '../models/camera_capabilities.dart';
+import '../models/host_screen_info.dart';
 import '../models/pairing_payload.dart';
 import '../models/protocol_message.dart';
 import '../services/hotspot_bridge.dart';
 import '../services/mdns_discovery_service.dart';
 import '../services/viewer_client_service.dart';
-import '../services/webrtc_peer_service.dart';
 
-enum DrawingToolMode {
-  /// Default touch mode: tap anywhere to focus/meter, pinch to zoom.
-  focusAndZoom,
+enum ViewerInteractionMode {
+  /// Default: tap or swipe anywhere on the mirrored screen to operate the
+  /// Host's native OEM Camera app directly!
+  remoteTouch,
 
-  /// Drag a rectangle target box ("人物站位框") projected live onto Host screen.
+  /// Tap once on the Host's OEM shutter button in the mirrored view to lock
+  /// the exact coordinate used by the big bottom Remote Shutter & Countdown button.
+  pinShutter,
+
+  /// Drag a green pose target box projected onto the Host's floating overlay.
   poseBox,
 
-  /// Draw freehand guide lines / arrows projected live onto Host screen.
+  /// Draw yellow guide arrows projected onto the Host's floating overlay.
   freehand,
 }
 
@@ -56,22 +60,18 @@ class ViewerSessionState {
   const ViewerSessionState({
     required this.phase,
     required this.discoveredHosts,
-    required this.hostCapabilities,
+    required this.hostScreenInfo,
     required this.showGrid,
-    required this.showSpiritLevel,
-    required this.drawingMode,
+    required this.interactionMode,
     required this.strokes,
+    required this.shutterPoint,
     required this.selectedDelaySec,
     required this.countdownRemaining,
-    required this.hostRollDeg,
-    required this.hostPitchDeg,
-    required this.isHighQualityStream,
     required this.autoSaveOriginals,
-    required this.isIntercomMuted,
     required this.syncedMedia,
     this.connectedIp,
     this.pendingPayload,
-    this.lastFocusPoint,
+    this.lastTapFeedbackPoint,
     this.statusBanner,
     this.errorMessage,
   });
@@ -80,41 +80,34 @@ class ViewerSessionState {
     return ViewerSessionState(
       phase: ViewerConnectionPhase.disconnected,
       discoveredHosts: const <PairingPayload>[],
-      hostCapabilities: CameraCapabilities.initial(),
-      showGrid: true,
-      showSpiritLevel: true,
-      drawingMode: DrawingToolMode.focusAndZoom,
+      hostScreenInfo: HostScreenInfo.initial(),
+      showGrid: false,
+      interactionMode: ViewerInteractionMode.remoteTouch,
       strokes: const <OverlayStroke>[],
+      // Default Android OEM shutter position (bottom center)
+      shutterPoint: const Offset(0.50, 0.87),
       selectedDelaySec: 0,
       countdownRemaining: 0,
-      hostRollDeg: 0.0,
-      hostPitchDeg: 0.0,
-      isHighQualityStream: true,
       autoSaveOriginals: false,
-      isIntercomMuted: false,
       syncedMedia: const <SyncedMediaEntry>[],
     );
   }
 
   final ViewerConnectionPhase phase;
   final List<PairingPayload> discoveredHosts;
-  final CameraCapabilities hostCapabilities;
+  final HostScreenInfo hostScreenInfo;
   final bool showGrid;
-  final bool showSpiritLevel;
-  final DrawingToolMode drawingMode;
+  final ViewerInteractionMode interactionMode;
   final List<OverlayStroke> strokes;
+  final Offset shutterPoint;
   final int selectedDelaySec;
   final int countdownRemaining;
-  final double hostRollDeg;
-  final double hostPitchDeg;
-  final bool isHighQualityStream;
   final bool autoSaveOriginals;
-  final bool isIntercomMuted;
   final List<SyncedMediaEntry> syncedMedia;
 
   final String? connectedIp;
   final PairingPayload? pendingPayload;
-  final Offset? lastFocusPoint;
+  final Offset? lastTapFeedbackPoint;
   final String? statusBanner;
   final String? errorMessage;
 
@@ -123,23 +116,19 @@ class ViewerSessionState {
   ViewerSessionState copyWith({
     ViewerConnectionPhase? phase,
     List<PairingPayload>? discoveredHosts,
-    CameraCapabilities? hostCapabilities,
+    HostScreenInfo? hostScreenInfo,
     bool? showGrid,
-    bool? showSpiritLevel,
-    DrawingToolMode? drawingMode,
+    ViewerInteractionMode? interactionMode,
     List<OverlayStroke>? strokes,
+    Offset? shutterPoint,
     int? selectedDelaySec,
     int? countdownRemaining,
-    double? hostRollDeg,
-    double? hostPitchDeg,
-    bool? isHighQualityStream,
     bool? autoSaveOriginals,
-    bool? isIntercomMuted,
     List<SyncedMediaEntry>? syncedMedia,
     String? connectedIp,
     PairingPayload? pendingPayload,
-    Offset? lastFocusPoint,
-    bool clearFocusPoint = false,
+    Offset? lastTapFeedbackPoint,
+    bool clearTapFeedback = false,
     String? statusBanner,
     bool clearBanner = false,
     String? errorMessage,
@@ -148,23 +137,20 @@ class ViewerSessionState {
     return ViewerSessionState(
       phase: phase ?? this.phase,
       discoveredHosts: discoveredHosts ?? this.discoveredHosts,
-      hostCapabilities: hostCapabilities ?? this.hostCapabilities,
+      hostScreenInfo: hostScreenInfo ?? this.hostScreenInfo,
       showGrid: showGrid ?? this.showGrid,
-      showSpiritLevel: showSpiritLevel ?? this.showSpiritLevel,
-      drawingMode: drawingMode ?? this.drawingMode,
+      interactionMode: interactionMode ?? this.interactionMode,
       strokes: strokes ?? this.strokes,
+      shutterPoint: shutterPoint ?? this.shutterPoint,
       selectedDelaySec: selectedDelaySec ?? this.selectedDelaySec,
       countdownRemaining: countdownRemaining ?? this.countdownRemaining,
-      hostRollDeg: hostRollDeg ?? this.hostRollDeg,
-      hostPitchDeg: hostPitchDeg ?? this.hostPitchDeg,
-      isHighQualityStream: isHighQualityStream ?? this.isHighQualityStream,
       autoSaveOriginals: autoSaveOriginals ?? this.autoSaveOriginals,
-      isIntercomMuted: isIntercomMuted ?? this.isIntercomMuted,
       syncedMedia: syncedMedia ?? this.syncedMedia,
       connectedIp: connectedIp ?? this.connectedIp,
       pendingPayload: pendingPayload ?? this.pendingPayload,
-      lastFocusPoint:
-          clearFocusPoint ? null : (lastFocusPoint ?? this.lastFocusPoint),
+      lastTapFeedbackPoint: clearTapFeedback
+          ? null
+          : (lastTapFeedbackPoint ?? this.lastTapFeedbackPoint),
       statusBanner: clearBanner ? null : (statusBanner ?? this.statusBanner),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
@@ -179,7 +165,6 @@ final NotifierProvider<ViewerSessionController, ViewerSessionState>
 
 class ViewerSessionController extends Notifier<ViewerSessionState> {
   final ViewerClientService clientService = ViewerClientService();
-  final WebRtcPeerService webrtcService = WebRtcPeerService();
   final MdnsDiscoveryService _mdns = MdnsDiscoveryService();
   final HotspotBridge _hotspot = HotspotBridge();
   final Uuid _uuid = const Uuid();
@@ -187,9 +172,8 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   bool _disposed = false;
   StreamSubscription<List<PairingPayload>>? _mdnsSub;
   StreamSubscription<ProtocolMessage>? _wsMsgSub;
-  StreamSubscription<ProtocolMessage>? _dcMsgSub;
   StreamSubscription<ViewerConnectionPhase>? _phaseSub;
-  Timer? _focusClearTimer;
+  Timer? _tapClearTimer;
   Timer? _bannerClearTimer;
   DateTime _lastOverlaySyncSent = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -215,8 +199,6 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     });
 
     _wsMsgSub = clientService.incomingMessages.listen(_handleHostMessage);
-    _dcMsgSub = webrtcService.dataChannelMessages.listen(_handleHostMessage);
-
     await _mdns.startDiscovery();
   }
 
@@ -224,9 +206,6 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     await _mdns.startDiscovery();
   }
 
-  /// Connects to the Host using a scanned QR or mDNS [PairingPayload].
-  /// Automatically joins the Host's outdoor Wi-Fi hotspot first if credentials
-  /// are embedded in the payload!
   Future<bool> connectWithPayload(
     PairingPayload payload, {
     bool skipHotspotJoin = false,
@@ -245,10 +224,8 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
         password: payload.hotspotPassword ?? '',
       );
       if (joinRes.joined) {
-        // Give DHCP 900ms to assign an IPv4 address on the hotspot interface.
         await Future<void>.delayed(const Duration(milliseconds: 900));
       } else if (joinRes.copiedPasswordFallback) {
-        // Still try probing in case the user was ALREADY connected to that Wi-Fi!
         try {
           final String ip = await clientService.connect(payload);
           state = state.copyWith(
@@ -292,7 +269,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   }) async {
     final PairingPayload manual = PairingPayload(
       hostName: ip.trim(),
-      platform: 'Host',
+      platform: 'Android',
       ips: <String>[ip.trim()],
       port: port,
       token: token.trim(),
@@ -304,10 +281,10 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     if (_disposed) return;
 
     switch (msg.type) {
-      case ProtocolMessage.typeCapabilities:
-        final CameraCapabilities caps =
-            CameraCapabilities.fromJson(msg.payload);
-        state = state.copyWith(hostCapabilities: caps);
+      case ProtocolMessage.typeHostScreenInfo:
+        final HostScreenInfo info = HostScreenInfo.fromJson(msg.payload);
+        state = state.copyWith(hostScreenInfo: info);
+
       case ProtocolMessage.typeCountdownTick:
         final int rem = (msg.payload['remainingSec'] as num?)?.toInt() ?? 0;
         if (rem > 0) {
@@ -316,22 +293,10 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
           HapticFeedback.heavyImpact();
         }
         state = state.copyWith(countdownRemaining: rem);
-      case ProtocolMessage.typeLevelTelemetry:
-        final double roll = (msg.payload['rollDeg'] as num?)?.toDouble() ?? 0.0;
-        final double pitch =
-            (msg.payload['pitchDeg'] as num?)?.toDouble() ?? 0.0;
-        state = state.copyWith(hostRollDeg: roll, hostPitchDeg: pitch);
+
       case ProtocolMessage.typeMediaReady:
         final CapturedMediaItem item = CapturedMediaItem.fromJson(msg.payload);
         await _onNewMediaCaptured(item);
-      case ProtocolMessage.typeRtcOffer:
-        await webrtcService.handleOfferOnViewer(
-          payload: msg.payload,
-          sendSignaling: clientService.send,
-          enableViewerReturnAudio: true,
-        );
-      case ProtocolMessage.typeRtcCandidate:
-        await webrtcService.handleRemoteCandidate(msg.payload);
     }
   }
 
@@ -347,28 +312,21 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     state = state.copyWith(
       syncedMedia: <SyncedMediaEntry>[newEntry, ...state.syncedMedia],
     );
-    _showBriefBanner(item.isVideo ? '🎬 已录制新视频' : '📸 新照片已传回预览');
+    _showBriefBanner('📸 主机原相机已出片，点击左下角可放大检查');
 
     if (state.autoSaveOriginals) {
       await saveOriginalToViewerGallery(item.id);
     }
   }
 
-  /// Downloads the 12MP/48MP lossless original file from the Host and saves it
-  /// into the Viewer phone's system Photos / Gallery album (`CamLink`).
   Future<void> saveOriginalToViewerGallery(String mediaId) async {
     final int idx = state.syncedMedia
         .indexWhere((SyncedMediaEntry e) => e.item.id == mediaId);
-    if (idx < 0) {
-      return;
-    }
+    if (idx < 0) return;
     final SyncedMediaEntry target = state.syncedMedia[idx];
-    if (target.isSavingOriginal || target.isSavedToGallery) {
-      return;
-    }
+    if (target.isSavingOriginal || target.isSavedToGallery) return;
 
     _updateMediaEntry(mediaId, target.copyWith(isSavingOriginal: true));
-
     try {
       final File tempFile =
           await clientService.downloadFullOriginalToTempFile(target.item);
@@ -402,118 +360,114 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     );
   }
 
-  // --- Remote Camera Commands ---
+  // --- Remote OEM Screen Touch & Shutter Controls ---
+
+  void setInteractionMode(ViewerInteractionMode mode) {
+    HapticFeedback.selectionClick();
+    state = state.copyWith(interactionMode: mode);
+    if (mode == ViewerInteractionMode.pinShutter) {
+      _showBriefBanner('🎯 请点击画面中主机原相机的「快门按钮」完成定位');
+    }
+  }
+
+  void handleScreenTap(Offset normalizedPt) {
+    final Offset clamped = Offset(
+      normalizedPt.dx.clamp(0.01, 0.99),
+      normalizedPt.dy.clamp(0.01, 0.99),
+    );
+
+    if (state.interactionMode == ViewerInteractionMode.pinShutter) {
+      HapticFeedback.mediumImpact();
+      state = state.copyWith(
+        shutterPoint: clamped,
+        interactionMode: ViewerInteractionMode.remoteTouch,
+      );
+      _showBriefBanner('✅ 已锁定主机原相机快门位置，下方大按钮可一键遥控拍照');
+      return;
+    }
+
+    if (state.hostScreenInfo.isPrivacyPaused) {
+      _showBriefBanner('🔒 主机处于非白名单隐私保护中，远程触控已自动锁定');
+      return;
+    }
+
+    if (!state.hostScreenInfo.accessibilityEnabled) {
+      _showBriefBanner('💡 请在主机开启「无障碍遥控权限」即可直接点按操作原相机');
+      return;
+    }
+
+    HapticFeedback.selectionClick();
+    state = state.copyWith(lastTapFeedbackPoint: clamped);
+    clientService.send(ProtocolMessage.remoteTap(clamped.dx, clamped.dy));
+
+    _tapClearTimer?.cancel();
+    _tapClearTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!_disposed) {
+        state = state.copyWith(clearTapFeedback: true);
+      }
+    });
+  }
+
+  void handleRemoteSwipe(Offset startNorm, Offset endNorm) {
+    if (state.hostScreenInfo.isPrivacyPaused) {
+      _showBriefBanner('🔒 主机处于非白名单隐私保护中，远程触控已自动锁定');
+      return;
+    }
+    if (!state.hostScreenInfo.accessibilityEnabled) {
+      _showBriefBanner('💡 请在主机开启「无障碍遥控权限」即可滑动切换原相机模式');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    clientService.send(
+      ProtocolMessage.remoteSwipe(
+        x1: startNorm.dx,
+        y1: startNorm.dy,
+        x2: endNorm.dx,
+        y2: endNorm.dy,
+      ),
+    );
+  }
 
   void setShutterDelay(int seconds) {
     state = state.copyWith(selectedDelaySec: seconds);
   }
 
-  void triggerRemoteShutter() {
+  void triggerPinnedShutter() {
+    if (state.hostScreenInfo.isPrivacyPaused) {
+      _showBriefBanner('🔒 主机已切出白名单应用，请主机切回相机后再拍');
+      return;
+    }
+    if (!state.hostScreenInfo.accessibilityEnabled) {
+      _showBriefBanner('💡 请先在主机开启「无障碍遥控权限」以启用远程快门');
+      return;
+    }
     HapticFeedback.mediumImpact();
-    _sendControl(ProtocolMessage.shutter(delaySec: state.selectedDelaySec));
-  }
-
-  void switchRemoteCamera() {
-    HapticFeedback.selectionClick();
-    _sendControl(
-      const ProtocolMessage(type: ProtocolMessage.typeSwitchCamera),
+    clientService.send(
+      ProtocolMessage.remoteShutter(
+        normX: state.shutterPoint.dx,
+        normY: state.shutterPoint.dy,
+        delaySec: state.selectedDelaySec,
+      ),
     );
   }
 
-  void setRemoteZoom(double zoom) {
-    final double clamped = zoom.clamp(
-      state.hostCapabilities.minZoom,
-      state.hostCapabilities.maxZoom,
-    );
-    state = state.copyWith(
-      hostCapabilities: state.hostCapabilities.copyWith(currentZoom: clamped),
-    );
-    _sendControl(ProtocolMessage.setZoom(clamped));
+  void requestOpenHostCamera() {
+    HapticFeedback.lightImpact();
+    clientService.send(ProtocolMessage.openCamera());
+    _showBriefBanner('📸 已通知主机打开系统原相机');
   }
 
-  void tapToFocus(Offset normalizedPoint) {
-    final Offset clamped = Offset(
-      normalizedPoint.dx.clamp(0.02, 0.98),
-      normalizedPoint.dy.clamp(0.02, 0.98),
-    );
-    HapticFeedback.selectionClick();
-    state = state.copyWith(lastFocusPoint: clamped);
-    _sendControl(ProtocolMessage.focusPoint(clamped.dx, clamped.dy));
-
-    _focusClearTimer?.cancel();
-    _focusClearTimer = Timer(const Duration(milliseconds: 2200), () {
-      if (!_disposed) {
-        state = state.copyWith(clearFocusPoint: true);
-      }
-    });
-  }
-
-  void setRemoteExposure(double ev) {
-    final double clamped = ev.clamp(
-      state.hostCapabilities.minExposureOffset,
-      state.hostCapabilities.maxExposureOffset,
-    );
-    state = state.copyWith(
-      hostCapabilities:
-          state.hostCapabilities.copyWith(currentExposureOffset: clamped),
-    );
-    _sendControl(ProtocolMessage.setExposure(clamped));
-  }
-
-  void cycleFlashMode() {
-    final List<FlashControlMode> values = FlashControlMode.values;
+  void cycleStreamQuality() {
+    final List<StreamQualityPreset> values = StreamQualityPreset.values;
     final int nextIdx =
-        (values.indexOf(state.hostCapabilities.flashMode) + 1) % values.length;
-    final FlashControlMode next = values[nextIdx];
-    HapticFeedback.selectionClick();
+        (values.indexOf(state.hostScreenInfo.qualityPreset) + 1) %
+            values.length;
+    final StreamQualityPreset next = values[nextIdx];
     state = state.copyWith(
-      hostCapabilities: state.hostCapabilities.copyWith(flashMode: next),
+      hostScreenInfo: state.hostScreenInfo.copyWith(qualityPreset: next),
     );
-    _sendControl(ProtocolMessage.setFlash(next));
-  }
-
-  void setRemoteCaptureMode(CaptureMode mode) {
-    HapticFeedback.selectionClick();
-    state = state.copyWith(
-      hostCapabilities: state.hostCapabilities.copyWith(captureMode: mode),
-    );
-    _sendControl(ProtocolMessage.setCaptureMode(mode));
-  }
-
-  void toggleStreamQuality() {
-    final bool nextHigh = !state.isHighQualityStream;
-    state = state.copyWith(isHighQualityStream: nextHigh);
-    _sendControl(
-      ProtocolMessage(
-        type: ProtocolMessage.typeSetStreamQuality,
-        payload: <String, dynamic>{'highQuality': nextHigh},
-      ),
-    );
-    _showBriefBanner(nextHigh ? '已切换至高清画质 (720p)' : '已切换至极速流畅 (540p)');
-  }
-
-  void toggleStreamEngine() {
-    final StreamEngineMode next =
-        state.hostCapabilities.streamMode == StreamEngineMode.proPhotoStream
-            ? StreamEngineMode.webrtcHardware
-            : StreamEngineMode.proPhotoStream;
-    _sendControl(
-      ProtocolMessage(
-        type: ProtocolMessage.typeSetStreamEngine,
-        payload: <String, dynamic>{'streamMode': next.name},
-      ),
-    );
-    _showBriefBanner(
-      next == StreamEngineMode.webrtcHardware
-          ? '已开启 WebRTC 硬件编码 + 双向语音对讲'
-          : '已切换至全像素原生高清拍照管线',
-    );
-  }
-
-  void toggleIntercomMute() {
-    final bool nextMuted = !state.isIntercomMuted;
-    webrtcService.setIntercomMuted(nextMuted);
-    state = state.copyWith(isIntercomMuted: nextMuted);
+    clientService.send(ProtocolMessage.setStreamQuality(next));
+    _showBriefBanner('画质已切换至：${next.label}');
   }
 
   void toggleAutoSaveOriginals() {
@@ -522,12 +476,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     _showBriefBanner(next ? '已开启：拍完自动保存无损原片到副机' : '已关闭自动保存原片（可手动挑选保存）');
   }
 
-  // --- Composition Guidance & Live Drawing ---
-
-  void setDrawingToolMode(DrawingToolMode mode) {
-    HapticFeedback.selectionClick();
-    state = state.copyWith(drawingMode: mode);
-  }
+  // --- Floating Composition Overlay Sync ---
 
   void toggleGrid() {
     final bool next = !state.showGrid;
@@ -535,12 +484,8 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     _syncOverlayToHost(force: true);
   }
 
-  void toggleSpiritLevel() {
-    state = state.copyWith(showSpiritLevel: !state.showSpiritLevel);
-  }
-
   void startDrawingStroke(Offset normalizedPoint) {
-    final bool isBox = state.drawingMode == DrawingToolMode.poseBox;
+    final bool isBox = state.interactionMode == ViewerInteractionMode.poseBox;
     final OverlayStroke newStroke = OverlayStroke(
       id: _uuid.v4().substring(0, 6),
       points: isBox
@@ -557,9 +502,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   }
 
   void updateDrawingStroke(Offset normalizedPoint) {
-    if (state.strokes.isEmpty) {
-      return;
-    }
+    if (state.strokes.isEmpty) return;
     final OverlayStroke current = state.strokes.last;
     final List<Offset> updatedPts = current.isRectBox
         ? <Offset>[current.points.first, normalizedPoint]
@@ -585,9 +528,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   }
 
   void undoLastStroke() {
-    if (state.strokes.isEmpty) {
-      return;
-    }
+    if (state.strokes.isEmpty) return;
     final List<OverlayStroke> next =
         state.strokes.sublist(0, state.strokes.length - 1);
     state = state.copyWith(strokes: next);
@@ -595,17 +536,15 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   }
 
   void clearAllStrokes() {
-    if (state.strokes.isEmpty) {
-      return;
-    }
+    if (state.strokes.isEmpty) return;
     state = state.copyWith(strokes: const <OverlayStroke>[]);
     _syncOverlayToHost(force: true);
   }
 
   void sendDirectionNudge(DirectionNudge nudge) {
     HapticFeedback.lightImpact();
-    _sendControl(ProtocolMessage.directionNudge(nudge));
-    _showBriefBanner('已提示持机人：${nudge.label}');
+    clientService.send(ProtocolMessage.directionNudge(nudge));
+    _showBriefBanner('已浮窗提示持机人：${nudge.label}');
   }
 
   void _syncOverlayToHost({required bool force}) {
@@ -615,18 +554,12 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
       return;
     }
     _lastOverlaySyncSent = now;
-    _sendControl(
+    clientService.send(
       ProtocolMessage.overlaySync(
         showGrid: state.showGrid,
         strokes: state.strokes,
       ),
     );
-  }
-
-  void _sendControl(ProtocolMessage msg) {
-    if (!webrtcService.sendOverDataChannel(msg)) {
-      clientService.send(msg);
-    }
   }
 
   void _showBriefBanner(String text) {
@@ -640,7 +573,6 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   }
 
   Future<void> disconnectFromHost() async {
-    await webrtcService.closeAll();
     await clientService.disconnect();
     await _hotspot.unbindHotspotNetwork();
     if (!_disposed) {
@@ -650,14 +582,12 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
 
   void _cleanup() {
     _disposed = true;
-    _focusClearTimer?.cancel();
+    _tapClearTimer?.cancel();
     _bannerClearTimer?.cancel();
     _mdnsSub?.cancel();
     _wsMsgSub?.cancel();
-    _dcMsgSub?.cancel();
     _phaseSub?.cancel();
     unawaited(_hotspot.unbindHotspotNetwork());
-    unawaited(webrtcService.dispose());
     unawaited(clientService.dispose());
     unawaited(_mdns.dispose());
   }

@@ -4,28 +4,24 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../models/protocol_message.dart';
 
-/// Renders synchronized photography composition aids over both the Host and
-/// Viewer viewfinders:
-/// - Rule-of-thirds composition grid
-/// - Dual-axis electronic spirit level (turns green when level within ±1.5°)
-/// - Normalized `[0..1] x [0..1]` pose target boxes & freehand guide arrows
-/// - Animated tap-to-focus reticle
+/// Renders synchronized composition guides, pinned OEM shutter crosshair,
+/// remote touch ripple, and pocket-hide countdown over the Viewer's mirrored screen.
 class CompositionOverlay extends StatelessWidget {
   const CompositionOverlay({
     super.key,
     required this.showGrid,
-    required this.showSpiritLevel,
     required this.strokes,
-    required this.rollDeg,
-    this.focusPoint,
+    this.tapFeedbackPoint,
+    this.pinnedShutterPoint,
+    this.showPinnedShutterMarker = false,
     this.countdownRemaining = 0,
   });
 
   final bool showGrid;
-  final bool showSpiritLevel;
   final List<OverlayStroke> strokes;
-  final double rollDeg;
-  final Offset? focusPoint;
+  final Offset? tapFeedbackPoint;
+  final Offset? pinnedShutterPoint;
+  final bool showPinnedShutterMarker;
   final int countdownRemaining;
 
   @override
@@ -37,10 +33,10 @@ class CompositionOverlay extends StatelessWidget {
           CustomPaint(
             painter: _CompositionPainter(
               showGrid: showGrid,
-              showSpiritLevel: showSpiritLevel,
               strokes: strokes,
-              rollDeg: rollDeg,
-              focusPoint: focusPoint,
+              tapFeedbackPoint: tapFeedbackPoint,
+              pinnedShutterPoint:
+                  showPinnedShutterMarker ? pinnedShutterPoint : null,
             ),
           ),
           if (countdownRemaining > 0)
@@ -94,31 +90,29 @@ class CompositionOverlay extends StatelessWidget {
 class _CompositionPainter extends CustomPainter {
   _CompositionPainter({
     required this.showGrid,
-    required this.showSpiritLevel,
     required this.strokes,
-    required this.rollDeg,
-    required this.focusPoint,
+    required this.tapFeedbackPoint,
+    required this.pinnedShutterPoint,
   });
 
   final bool showGrid;
-  final bool showSpiritLevel;
   final List<OverlayStroke> strokes;
-  final double rollDeg;
-  final Offset? focusPoint;
+  final Offset? tapFeedbackPoint;
+  final Offset? pinnedShutterPoint;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (showGrid) {
       _paintRuleOfThirds(canvas, size);
     }
-    if (showSpiritLevel) {
-      _paintSpiritLevel(canvas, size);
-    }
     for (final OverlayStroke stroke in strokes) {
       _paintStroke(canvas, size, stroke);
     }
-    if (focusPoint != null) {
-      _paintFocusReticle(canvas, size, focusPoint!);
+    if (pinnedShutterPoint != null) {
+      _paintPinnedShutterCrosshair(canvas, size, pinnedShutterPoint!);
+    }
+    if (tapFeedbackPoint != null) {
+      _paintTapRipple(canvas, size, tapFeedbackPoint!);
     }
   }
 
@@ -134,46 +128,6 @@ class _CompositionPainter extends CustomPainter {
     canvas.drawLine(Offset(w3 * 2, 0), Offset(w3 * 2, size.height), gridPaint);
     canvas.drawLine(Offset(0, h3), Offset(size.width, h3), gridPaint);
     canvas.drawLine(Offset(0, h3 * 2), Offset(size.width, h3 * 2), gridPaint);
-  }
-
-  void _paintSpiritLevel(Canvas canvas, Size size) {
-    final Offset center = Offset(size.width / 2, size.height / 2);
-    // Deviation from nearest cardinal 0° / ±90° orientation.
-    final double nearestCardinal = (rollDeg / 90.0).round() * 90.0;
-    final double tiltDeg = rollDeg - nearestCardinal;
-    final bool isLevel = tiltDeg.abs() <= 1.6;
-
-    final Color levelColor = isLevel
-        ? const Color(0xFF30D158)
-        : Colors.white.withValues(alpha: 0.55);
-
-    final Paint tickPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.35)
-      ..strokeWidth = 1.5
-      ..strokeCap = StrokeCap.round;
-
-    // Stationary outer reference ticks
-    canvas.drawLine(
-      Offset(center.dx - 58, center.dy),
-      Offset(center.dx - 42, center.dy),
-      tickPaint,
-    );
-    canvas.drawLine(
-      Offset(center.dx + 42, center.dy),
-      Offset(center.dx + 58, center.dy),
-      tickPaint,
-    );
-
-    // Tilting horizon bar
-    canvas.save();
-    canvas.translate(center.dx, center.dy);
-    canvas.rotate(-tiltDeg * math.pi / 180.0);
-    final Paint barPaint = Paint()
-      ..color = levelColor
-      ..strokeWidth = isLevel ? 2.4 : 1.6
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(const Offset(-36, 0), const Offset(36, 0), barPaint);
-    canvas.restore();
   }
 
   void _paintStroke(Canvas canvas, Size size, OverlayStroke stroke) {
@@ -199,7 +153,6 @@ class _CompositionPainter extends CustomPainter {
       );
       final Rect rect = Rect.fromPoints(p1, p2);
 
-      // Subtle shaded target fill
       final Paint fillPaint = Paint()
         ..color = strokeColor.withValues(alpha: 0.12)
         ..style = PaintingStyle.fill;
@@ -240,7 +193,6 @@ class _CompositionPainter extends CustomPainter {
     }
     canvas.drawPath(path, paint);
 
-    // Draw arrowhead at the tip of freehand strokes to indicate direction!
     if (stroke.points.length >= 3) {
       final Offset tip = Offset(
         stroke.points.last.dx * size.width,
@@ -270,57 +222,56 @@ class _CompositionPainter extends CustomPainter {
     }
   }
 
-  void _paintFocusReticle(Canvas canvas, Size size, Offset normPt) {
+  void _paintPinnedShutterCrosshair(Canvas canvas, Size size, Offset normPt) {
+    final Offset c = Offset(normPt.dx * size.width, normPt.dy * size.height);
+    final Paint ringPaint = Paint()
+      ..color = const Color(0xFFFFD60A)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2;
+
+    canvas.drawCircle(c, 22, ringPaint);
+    canvas.drawLine(Offset(c.dx - 28, c.dy), Offset(c.dx - 14, c.dy), ringPaint);
+    canvas.drawLine(Offset(c.dx + 14, c.dy), Offset(c.dx + 28, c.dy), ringPaint);
+    canvas.drawLine(Offset(c.dx, c.dy - 28), Offset(c.dx, c.dy - 14), ringPaint);
+    canvas.drawLine(Offset(c.dx, c.dy + 14), Offset(c.dx, c.dy + 28), ringPaint);
+
+    final TextPainter tp = TextPainter(
+      text: const TextSpan(
+        text: ' 快门点 ',
+        style: TextStyle(
+          color: Colors.black,
+          backgroundColor: Color(0xFFFFD60A),
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset(c.dx - tp.width / 2, c.dy - 42));
+  }
+
+  void _paintTapRipple(Canvas canvas, Size size, Offset normPt) {
     final Offset center = Offset(
       normPt.dx * size.width,
       normPt.dy * size.height,
     );
-    const double boxHalf = 28.0;
-    final Rect rect = Rect.fromCenter(
-      center: center,
-      width: boxHalf * 2,
-      height: boxHalf * 2,
-    );
-
-    final Paint reticlePaint = Paint()
+    final Paint outer = Paint()
       ..color = const Color(0xFFFFD60A)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.8;
+      ..strokeWidth = 2.0;
+    final Paint inner = Paint()
+      ..color = const Color(0xFFFFD60A).withValues(alpha: 0.25)
+      ..style = PaintingStyle.fill;
 
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, const Radius.circular(6)),
-      reticlePaint,
-    );
-
-    // Inner focus cross ticks
-    canvas.drawLine(
-      Offset(center.dx, rect.top),
-      Offset(center.dx, rect.top + 7),
-      reticlePaint,
-    );
-    canvas.drawLine(
-      Offset(center.dx, rect.bottom - 7),
-      Offset(center.dx, rect.bottom),
-      reticlePaint,
-    );
-    canvas.drawLine(
-      Offset(rect.left, center.dy),
-      Offset(rect.left + 7, center.dy),
-      reticlePaint,
-    );
-    canvas.drawLine(
-      Offset(rect.right - 7, center.dy),
-      Offset(rect.right, center.dy),
-      reticlePaint,
-    );
+    canvas.drawCircle(center, 22, outer);
+    canvas.drawCircle(center, 9, inner);
   }
 
   @override
   bool shouldRepaint(covariant _CompositionPainter oldDelegate) {
     return oldDelegate.showGrid != showGrid ||
-        oldDelegate.showSpiritLevel != showSpiritLevel ||
         oldDelegate.strokes != strokes ||
-        (oldDelegate.rollDeg - rollDeg).abs() > 0.15 ||
-        oldDelegate.focusPoint != focusPoint;
+        oldDelegate.tapFeedbackPoint != tapFeedbackPoint ||
+        oldDelegate.pinnedShutterPoint != pinnedShutterPoint;
   }
 }

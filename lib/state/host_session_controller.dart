@@ -1,16 +1,11 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
-import 'package:camera/camera.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gal/gal.dart';
-import 'package:permission_handler/permission_handler.dart';
-import 'package:sensors_plus/sensors_plus.dart';
 import 'package:uuid/uuid.dart';
 
-import '../models/camera_capabilities.dart';
+import '../models/host_screen_info.dart';
 import '../models/pairing_payload.dart';
 import '../models/protocol_message.dart';
 import '../services/frame_encoder_isolate.dart';
@@ -18,75 +13,61 @@ import '../services/host_local_server.dart';
 import '../services/hotspot_bridge.dart';
 import '../services/mdns_discovery_service.dart';
 import '../services/network_utils.dart';
-import '../services/webrtc_peer_service.dart';
+import '../services/screen_cast_bridge.dart';
 
 class HostSessionState {
   const HostSessionState({
     required this.isInitializing,
-    required this.capabilities,
+    required this.screenInfo,
     required this.localIps,
     required this.serverPort,
     required this.sessionToken,
     required this.connectedViewers,
-    required this.showGrid,
-    required this.overlayStrokes,
-    required this.rollDeg,
-    required this.pitchDeg,
-    required this.countdownRemaining,
-    required this.isHighQualityStream,
-    required this.capturedCount,
+    required this.installedApps,
+    required this.whitelistedPackages,
+    required this.syncedPhotoCount,
     this.hotspotSsid,
     this.hotspotPassword,
     this.isProgrammaticHotspotActive = false,
-    this.activeNudge,
-    this.lastFocusPoint,
     this.lastCapturedThumb,
+    this.statusMessage,
     this.errorMessage,
   });
 
   factory HostSessionState.initial() {
     return HostSessionState(
       isInitializing: true,
-      capabilities: CameraCapabilities.initial(),
+      screenInfo: HostScreenInfo.initial(),
       localIps: const <String>[],
       serverPort: 8765,
       sessionToken: '',
       connectedViewers: 0,
-      showGrid: true,
-      overlayStrokes: const <OverlayStroke>[],
-      rollDeg: 0.0,
-      pitchDeg: 0.0,
-      countdownRemaining: 0,
-      isHighQualityStream: true,
-      capturedCount: 0,
+      installedApps: const <InstalledAppItem>[],
+      whitelistedPackages: const <String>{},
+      syncedPhotoCount: 0,
     );
   }
 
   final bool isInitializing;
-  final CameraCapabilities capabilities;
+  final HostScreenInfo screenInfo;
   final List<String> localIps;
   final int serverPort;
   final String sessionToken;
   final int connectedViewers;
-  final bool showGrid;
-  final List<OverlayStroke> overlayStrokes;
-  final double rollDeg;
-  final double pitchDeg;
-  final int countdownRemaining;
-  final bool isHighQualityStream;
-  final int capturedCount;
+  final List<InstalledAppItem> installedApps;
+  final Set<String> whitelistedPackages;
+  final int syncedPhotoCount;
 
   final String? hotspotSsid;
   final String? hotspotPassword;
   final bool isProgrammaticHotspotActive;
-  final DirectionNudge? activeNudge;
-  final Offset? lastFocusPoint;
   final Uint8List? lastCapturedThumb;
+  final String? statusMessage;
   final String? errorMessage;
 
   PairingPayload get pairingPayload => PairingPayload(
-        hostName: capabilities.deviceName,
-        platform: capabilities.platform,
+        hostName: screenInfo.deviceName,
+        platform: 'Android',
         ips: localIps,
         port: serverPort,
         token: sessionToken,
@@ -96,53 +77,41 @@ class HostSessionState {
 
   HostSessionState copyWith({
     bool? isInitializing,
-    CameraCapabilities? capabilities,
+    HostScreenInfo? screenInfo,
     List<String>? localIps,
     int? serverPort,
     String? sessionToken,
     int? connectedViewers,
-    bool? showGrid,
-    List<OverlayStroke>? overlayStrokes,
-    double? rollDeg,
-    double? pitchDeg,
-    int? countdownRemaining,
-    bool? isHighQualityStream,
-    int? capturedCount,
+    List<InstalledAppItem>? installedApps,
+    Set<String>? whitelistedPackages,
+    int? syncedPhotoCount,
     String? hotspotSsid,
     String? hotspotPassword,
     bool clearHotspot = false,
     bool? isProgrammaticHotspotActive,
-    DirectionNudge? activeNudge,
-    bool clearNudge = false,
-    Offset? lastFocusPoint,
-    bool clearFocusPoint = false,
     Uint8List? lastCapturedThumb,
+    String? statusMessage,
+    bool clearStatus = false,
     String? errorMessage,
     bool clearError = false,
   }) {
     return HostSessionState(
       isInitializing: isInitializing ?? this.isInitializing,
-      capabilities: capabilities ?? this.capabilities,
+      screenInfo: screenInfo ?? this.screenInfo,
       localIps: localIps ?? this.localIps,
       serverPort: serverPort ?? this.serverPort,
       sessionToken: sessionToken ?? this.sessionToken,
       connectedViewers: connectedViewers ?? this.connectedViewers,
-      showGrid: showGrid ?? this.showGrid,
-      overlayStrokes: overlayStrokes ?? this.overlayStrokes,
-      rollDeg: rollDeg ?? this.rollDeg,
-      pitchDeg: pitchDeg ?? this.pitchDeg,
-      countdownRemaining: countdownRemaining ?? this.countdownRemaining,
-      isHighQualityStream: isHighQualityStream ?? this.isHighQualityStream,
-      capturedCount: capturedCount ?? this.capturedCount,
+      installedApps: installedApps ?? this.installedApps,
+      whitelistedPackages: whitelistedPackages ?? this.whitelistedPackages,
+      syncedPhotoCount: syncedPhotoCount ?? this.syncedPhotoCount,
       hotspotSsid: clearHotspot ? null : (hotspotSsid ?? this.hotspotSsid),
       hotspotPassword:
           clearHotspot ? null : (hotspotPassword ?? this.hotspotPassword),
       isProgrammaticHotspotActive:
           isProgrammaticHotspotActive ?? this.isProgrammaticHotspotActive,
-      activeNudge: clearNudge ? null : (activeNudge ?? this.activeNudge),
-      lastFocusPoint:
-          clearFocusPoint ? null : (lastFocusPoint ?? this.lastFocusPoint),
       lastCapturedThumb: lastCapturedThumb ?? this.lastCapturedThumb,
+      statusMessage: clearStatus ? null : (statusMessage ?? this.statusMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
@@ -156,670 +125,241 @@ final NotifierProvider<HostSessionController, HostSessionState>
 
 class HostSessionController extends Notifier<HostSessionState> {
   final HostLocalServer _server = HostLocalServer();
-  final FrameEncoderIsolate _encoder = FrameEncoderIsolate();
+  final FrameEncoderIsolate _thumbnailEncoder = FrameEncoderIsolate();
   final MdnsDiscoveryService _mdns = MdnsDiscoveryService();
   final HotspotBridge _hotspot = HotspotBridge();
-  final WebRtcPeerService webrtcService = WebRtcPeerService();
+  final ScreenCastBridge _castBridge = ScreenCastBridge();
   final Uuid _uuid = const Uuid();
 
-  List<CameraDescription> _cameras = <CameraDescription>[];
-  CameraController? cameraController;
-  bool _isCapturingStill = false;
   bool _disposed = false;
-
   StreamSubscription<ProtocolMessage>? _wsControlSub;
-  StreamSubscription<ProtocolMessage>? _dcControlSub;
   StreamSubscription<int>? _viewerCountSub;
-  StreamSubscription<AccelerometerEvent>? _accelSub;
-  Timer? _nudgeClearTimer;
-  Timer? _focusClearTimer;
+  StreamSubscription<Uint8List>? _frameSub;
+  StreamSubscription<Map<String, dynamic>>? _castEventsSub;
   Timer? _countdownTimer;
-  DateTime _lastLevelBroadcast = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   HostSessionState build() {
     _disposed = false;
     ref.onDispose(_cleanup);
-    Future<void>.microtask(_initializeSession);
+    Future<void>.microtask(_initializeHost);
     return HostSessionState.initial();
   }
 
-  Future<void> _initializeSession() async {
+  Future<void> _initializeHost() async {
     try {
-      await <Permission>[
-        Permission.camera,
-        Permission.microphone,
-      ].request();
+      await _thumbnailEncoder.start();
 
-      final String platformName = Platform.isIOS
-          ? 'iOS'
-          : Platform.isAndroid
-              ? 'Android'
-              : Platform.operatingSystem;
-      final String hostLabel =
-          Platform.isIOS ? 'iPhone 拍摄主机' : 'Android 拍摄主机';
+      final HostNativePermissions perms =
+          await _castBridge.getPermissionsStatus();
+      final List<InstalledAppItem> apps = await _castBridge.listInstalledApps();
+
+      // Auto-whitelist all detected camera & photography apps out of the box!
+      final Set<String> defaultCameraWhitelist = apps
+          .where((InstalledAppItem a) => a.isCameraApp)
+          .map((InstalledAppItem a) => a.packageName)
+          .toSet();
+
+      await _castBridge.updateWhitelist(
+        enabled: true,
+        packages: defaultCameraWhitelist,
+      );
+
+      final String hostLabel = perms.deviceModel.isNotEmpty
+          ? perms.deviceModel
+          : 'Android 原相机主机';
       final String token = _uuid.v4().substring(0, 8);
 
-      await _encoder.start();
       final int boundPort = await _server.start(
         sessionToken: token,
         hostName: hostLabel,
       );
       final List<String> ips = await NetworkUtils.listLocalIpv4Addresses();
 
-      _wsControlSub = _server.incomingMessages.listen(_handleIncomingCommand);
-      _dcControlSub =
-          webrtcService.dataChannelMessages.listen(_handleIncomingCommand);
+      _wsControlSub = _server.incomingMessages.listen(_handleViewerCommand);
       _viewerCountSub = _server.clientCountStream.listen((int count) {
         if (_disposed) return;
         state = state.copyWith(connectedViewers: count);
+        unawaited(_castBridge.setViewerCount(count));
         if (count > 0) {
-          _broadcastCapabilities();
+          _broadcastScreenInfo();
         }
       });
 
-      _cameras = await availableCameras();
+      _frameSub = _castBridge.encodedFrameStream.listen((Uint8List jpeg) {
+        if (!_disposed && _server.hasStreamSubscribers) {
+          _server.broadcastVideoFrame(jpeg);
+        }
+      });
+
+      _castEventsSub = _castBridge.castEventsStream.listen(_handleNativeEvent);
+
       state = state.copyWith(
+        isInitializing: false,
         localIps: ips,
         serverPort: boundPort,
         sessionToken: token,
-        capabilities: state.capabilities.copyWith(
+        installedApps: apps,
+        whitelistedPackages: defaultCameraWhitelist,
+        screenInfo: state.screenInfo.copyWith(
           deviceName: hostLabel,
-          platform: platformName,
-          hasFrontCamera: _cameras.any(
-            (CameraDescription c) =>
-                c.lensDirection == CameraLensDirection.front,
-          ),
+          isCasting: perms.isCasting,
+          accessibilityEnabled: perms.accessibilityEnabled,
+          overlayEnabled: perms.overlayEnabled,
+          gallerySyncEnabled: perms.gallerySyncEnabled,
+          isPrivacyPaused: perms.isPrivacyPaused,
+          whitelistEnabled: true,
         ),
+        clearError: true,
       );
 
-      await _initNativeCamera(front: false);
       await _mdns.startBroadcast(state.pairingPayload);
-      _startSpiritLevelSensor();
-
-      if (!_disposed) {
-        state = state.copyWith(isInitializing: false, clearError: true);
-      }
     } catch (e) {
       if (!_disposed) {
         state = state.copyWith(
           isInitializing: false,
-          errorMessage: '相机或本地服务初始化失败: $e',
+          errorMessage: '主机服务初始化失败: $e',
         );
       }
     }
   }
 
-  Future<void> _initNativeCamera({required bool front}) async {
-    await _disposeCameraController();
-    if (_cameras.isEmpty) {
-      state = state.copyWith(
-        errorMessage: '未检测到可用摄像头（请在真机上运行以采集相机画面）',
-      );
-      return;
-    }
-
-    final CameraLensDirection desired =
-        front ? CameraLensDirection.front : CameraLensDirection.back;
-    final CameraDescription selected = _cameras.firstWhere(
-      (CameraDescription c) => c.lensDirection == desired,
-      orElse: () => _cameras.first,
-    );
-
-    final CameraController controller = CameraController(
-      selected,
-      ResolutionPreset.max,
-      enableAudio: true,
-      imageFormatGroup: Platform.isIOS
-          ? ImageFormatGroup.bgra8888
-          : ImageFormatGroup.yuv420,
-    );
-
-    await controller.initialize();
-    cameraController = controller;
-
-    double minZoom = 1.0;
-    double maxZoom = 5.0;
-    double minEv = -2.0;
-    double maxEv = 2.0;
-    try {
-      minZoom = await controller.getMinZoomLevel();
-      maxZoom = await controller.getMaxZoomLevel();
-    } catch (_) {}
-    try {
-      minEv = await controller.getMinExposureOffset();
-      maxEv = await controller.getMaxExposureOffset();
-    } catch (_) {}
-
-    final List<double> candidatePresets = <double>[0.5, 1.0, 2.0, 3.0, 5.0];
-    final List<double> supportedPresets = candidatePresets
-        .where((double z) => z >= minZoom - 0.05 && z <= maxZoom + 0.05)
-        .map((double z) => z.clamp(minZoom, maxZoom))
-        .toSet()
-        .toList()
-      ..sort();
-    if (supportedPresets.isEmpty) {
-      supportedPresets.add(1.0.clamp(minZoom, maxZoom));
-    }
-
-    final double initialZoom = 1.0.clamp(minZoom, maxZoom);
-    try {
-      await controller.setZoomLevel(initialZoom);
-      await controller.setFlashMode(FlashMode.off);
-    } catch (_) {}
-
-    final double rawRatio = controller.value.aspectRatio;
-    // CameraController reports landscape aspectRatio (>1); normalize for portrait display.
-    final double portraitAspect = rawRatio > 1.0 ? (1.0 / rawRatio) : rawRatio;
-
-    await _startLiveImageStream(controller, selected);
-
-    if (!_disposed) {
-      state = state.copyWith(
-        capabilities: state.capabilities.copyWith(
-          minZoom: minZoom,
-          maxZoom: maxZoom,
-          presetZooms: supportedPresets,
-          currentZoom: initialZoom,
-          isFrontCamera: selected.lensDirection == CameraLensDirection.front,
-          hasFlash: selected.lensDirection == CameraLensDirection.back,
-          flashMode: FlashControlMode.off,
-          previewAspectRatio: portraitAspect,
-          minExposureOffset: minEv,
-          maxExposureOffset: maxEv,
-          currentExposureOffset: 0.0,
-          streamMode: StreamEngineMode.proPhotoStream,
-        ),
-        clearError: true,
-      );
-      _broadcastCapabilities();
-    }
-  }
-
-  Future<void> _startLiveImageStream(
-    CameraController controller,
-    CameraDescription description,
-  ) async {
-    if (controller.value.isStreamingImages) {
-      return;
-    }
-    try {
-      await controller.startImageStream((CameraImage image) async {
-        if (_disposed ||
-            _isCapturingStill ||
-            !_server.hasStreamSubscribers ||
-            _encoder.isBusy) {
-          return;
-        }
-        final Uint8List? jpeg = await _encoder.encodeLiveCameraFrame(
-          cameraImage: image,
-          sensorOrientation: description.sensorOrientation,
-          isFrontCamera:
-              description.lensDirection == CameraLensDirection.front,
-        );
-        if (jpeg != null && !_disposed) {
-          _server.broadcastVideoFrame(jpeg);
-        }
-      });
-    } catch (_) {}
-  }
-
-  void _startSpiritLevelSensor() {
-    _accelSub?.cancel();
-    _accelSub = accelerometerEventStream().listen((AccelerometerEvent event) {
-      if (_disposed) return;
-      final double rollRad = math.atan2(event.x, event.y);
-      final double pitchRad = math.atan2(
-        event.z,
-        math.sqrt(event.x * event.x + event.y * event.y),
-      );
-      final double newRoll = (rollRad * 180.0 / math.pi).clamp(-90.0, 90.0);
-      final double newPitch = (pitchRad * 180.0 / math.pi).clamp(-90.0, 90.0);
-
-      // Smooth low-pass filter to eliminate sensor jitter.
-      final double smoothRoll = state.rollDeg * 0.75 + newRoll * 0.25;
-      final double smoothPitch = state.pitchDeg * 0.75 + newPitch * 0.25;
-      state = state.copyWith(rollDeg: smoothRoll, pitchDeg: smoothPitch);
-
-      final DateTime now = DateTime.now();
-      if (state.connectedViewers > 0 &&
-          now.difference(_lastLevelBroadcast).inMilliseconds >= 200) {
-        _lastLevelBroadcast = now;
-        _sendControl(
-          ProtocolMessage.levelTelemetry(
-            rollDeg: double.parse(smoothRoll.toStringAsFixed(1)),
-            pitchDeg: double.parse(smoothPitch.toStringAsFixed(1)),
-          ),
-        );
-      }
-    });
-  }
-
-  Future<void> _handleIncomingCommand(ProtocolMessage msg) async {
+  /// Refreshes Accessibility, Overlay, and Gallery permissions (call on app resume).
+  Future<void> refreshPermissionsAndNetwork() async {
+    final HostNativePermissions perms =
+        await _castBridge.getPermissionsStatus();
+    final List<String> ips = await NetworkUtils.listLocalIpv4Addresses();
     if (_disposed) return;
 
-    switch (msg.type) {
-      case ProtocolMessage.typeHello:
-        _broadcastCapabilities();
-        if (state.capabilities.streamMode == StreamEngineMode.webrtcHardware) {
-          await webrtcService.createAndSendHostOffer(
-            sendSignaling: _server.broadcastControl,
-          );
-        }
-      case ProtocolMessage.typeShutter:
-        final int delay = (msg.payload['delaySec'] as num?)?.toInt() ?? 0;
-        await triggerShutter(delaySec: delay);
-      case ProtocolMessage.typeSwitchCamera:
-        await switchCamera();
-      case ProtocolMessage.typeSetZoom:
-        final double zoom = (msg.payload['zoom'] as num?)?.toDouble() ?? 1.0;
-        await setZoom(zoom);
-      case ProtocolMessage.typeFocusPoint:
-        final double x = (msg.payload['x'] as num?)?.toDouble() ?? 0.5;
-        final double y = (msg.payload['y'] as num?)?.toDouble() ?? 0.5;
-        await setFocusAndExposurePoint(Offset(x, y));
-      case ProtocolMessage.typeSetExposure:
-        final double ev = (msg.payload['ev'] as num?)?.toDouble() ?? 0.0;
-        await setExposureOffset(ev);
-      case ProtocolMessage.typeSetFlash:
-        final FlashControlMode mode = FlashControlMode.values.firstWhere(
-          (FlashControlMode m) => m.name == msg.payload['flashMode'],
-          orElse: () => FlashControlMode.off,
-        );
-        await setFlashMode(mode);
-      case ProtocolMessage.typeSetCaptureMode:
-        final CaptureMode mode = CaptureMode.values.firstWhere(
-          (CaptureMode m) => m.name == msg.payload['captureMode'],
-          orElse: () => CaptureMode.photo,
-        );
-        setCaptureMode(mode);
-      case ProtocolMessage.typeSetStreamQuality:
-        final bool high = (msg.payload['highQuality'] as bool?) ?? true;
-        setStreamQuality(highQuality: high);
-      case ProtocolMessage.typeSetStreamEngine:
-        final StreamEngineMode engineMode = StreamEngineMode.values.firstWhere(
-          (StreamEngineMode e) => e.name == msg.payload['streamMode'],
-          orElse: () => StreamEngineMode.proPhotoStream,
-        );
-        await setStreamEngineMode(engineMode);
-      case ProtocolMessage.typeOverlaySync:
-        final bool showGrid = (msg.payload['showGrid'] as bool?) ?? true;
-        final List<OverlayStroke> strokes =
-            (msg.payload['strokes'] as List<dynamic>? ?? <dynamic>[])
-                .map(
-                  (dynamic e) =>
-                      OverlayStroke.fromJson(e as Map<String, dynamic>),
-                )
-                .toList();
-        state = state.copyWith(showGrid: showGrid, overlayStrokes: strokes);
-      case ProtocolMessage.typeDirectionNudge:
-        final DirectionNudge? nudge = DirectionNudge.values
-            .where((DirectionNudge n) => n.name == msg.payload['nudge'])
-            .firstOrNull;
-        if (nudge != null) {
-          _showDirectionNudge(nudge);
-        }
-      case ProtocolMessage.typeRtcRequestOffer:
-        if (state.capabilities.streamMode == StreamEngineMode.webrtcHardware) {
-          await webrtcService.createAndSendHostOffer(
-            sendSignaling: _server.broadcastControl,
-          );
-        }
-      case ProtocolMessage.typeRtcAnswer:
-        await webrtcService.handleAnswerOnHost(msg.payload);
-      case ProtocolMessage.typeRtcCandidate:
-        await webrtcService.handleRemoteCandidate(msg.payload);
-    }
-  }
-
-  void _showDirectionNudge(DirectionNudge nudge) {
-    HapticFeedback.mediumImpact();
-    state = state.copyWith(activeNudge: nudge);
-    _nudgeClearTimer?.cancel();
-    _nudgeClearTimer = Timer(const Duration(seconds: 4), () {
-      if (!_disposed) {
-        state = state.copyWith(clearNudge: true);
-      }
-    });
-  }
-
-  /// Triggers a photo capture or video recording start/stop, optionally with a
-  /// pocket-hide countdown (`2s / 3s / 5s`) so the person posing can put the
-  /// Viewer phone away cleanly before the shutter fires.
-  Future<void> triggerShutter({int delaySec = 0}) async {
-    if (_isCapturingStill) {
-      return;
-    }
-
-    if (state.capabilities.captureMode == CaptureMode.video &&
-        state.capabilities.isRecordingVideo) {
-      await _stopVideoRecording();
-      return;
-    }
-
-    _countdownTimer?.cancel();
-    if (delaySec <= 0) {
-      await _executeCaptureNow();
-      return;
-    }
-
-    int remaining = delaySec;
-    state = state.copyWith(countdownRemaining: remaining);
-    _sendControl(ProtocolMessage.countdownTick(remaining));
-    HapticFeedback.lightImpact();
-
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (Timer t) {
-      if (_disposed) {
-        t.cancel();
-        return;
-      }
-      remaining -= 1;
-      state = state.copyWith(countdownRemaining: remaining);
-      _sendControl(ProtocolMessage.countdownTick(remaining));
-
-      if (remaining > 0) {
-        HapticFeedback.selectionClick();
-      } else {
-        t.cancel();
-        unawaited(_executeCaptureNow());
-      }
-    });
-  }
-
-  Future<void> _executeCaptureNow() async {
-    // If currently in hardware WebRTC mode, switch back to native pro photo
-    // pipeline automatically when taking a high-res photo if needed.
-    if (state.capabilities.streamMode == StreamEngineMode.webrtcHardware) {
-      await setStreamEngineMode(StreamEngineMode.proPhotoStream);
-    }
-
-    final CameraController? controller = cameraController;
-    if (controller == null || !controller.value.isInitialized) {
-      return;
-    }
-
-    if (state.capabilities.captureMode == CaptureMode.video) {
-      await _startVideoRecording();
-      return;
-    }
-
-    _isCapturingStill = true;
-    HapticFeedback.heavyImpact();
-
-    try {
-      final bool wasStreaming = controller.value.isStreamingImages;
-      if (wasStreaming && Platform.isAndroid) {
-        try {
-          await controller.stopImageStream();
-        } catch (_) {}
-      }
-
-      final XFile photo = await controller.takePicture();
-
-      if (wasStreaming &&
-          Platform.isAndroid &&
-          !controller.value.isStreamingImages) {
-        await _startLiveImageStream(controller, controller.description);
-      }
-
-      // Save lossless full-res original directly to Host phone's Photos / Gallery.
-      try {
-        await Gal.putImage(photo.path, album: 'CamLink');
-      } catch (_) {}
-
-      final int fileSize = await File(photo.path).length();
-      final ThumbnailResult? thumb =
-          await _encoder.generatePhotoThumbnail(photo.path);
-      final Uint8List thumbBytes =
-          thumb?.jpegBytes ?? await File(photo.path).readAsBytes();
-
-      final String mediaId = _uuid.v4().substring(0, 10);
-      final CapturedMediaItem item = CapturedMediaItem(
-        id: mediaId,
-        timestampMs: DateTime.now().millisecondsSinceEpoch,
-        thumbPath: '/media/thumb/$mediaId',
-        fullPath: '/media/full/$mediaId',
-        isVideo: false,
-        width: thumb?.width ?? 0,
-        height: thumb?.height ?? 0,
-        fileSizeBytes: fileSize,
-      );
-
-      _server.registerCapturedMedia(
-        RegisteredMediaFile(
-          item: item,
-          fullFilePath: photo.path,
-          thumbnailBytes: thumbBytes,
-        ),
-      );
-
-      if (!_disposed) {
-        state = state.copyWith(
-          capturedCount: state.capturedCount + 1,
-          lastCapturedThumb: thumbBytes,
-        );
-      }
-    } catch (e) {
-      if (!_disposed) {
-        state = state.copyWith(errorMessage: '拍照失败: $e');
-      }
-    } finally {
-      _isCapturingStill = false;
-    }
-  }
-
-  Future<void> _startVideoRecording() async {
-    final CameraController? controller = cameraController;
-    if (controller == null || controller.value.isRecordingVideo) {
-      return;
-    }
-    try {
-      await controller.startVideoRecording();
-      HapticFeedback.heavyImpact();
-      state = state.copyWith(
-        capabilities: state.capabilities.copyWith(isRecordingVideo: true),
-      );
-      _broadcastCapabilities();
-    } catch (e) {
-      state = state.copyWith(errorMessage: '开启录像失败: $e');
-    }
-  }
-
-  Future<void> _stopVideoRecording() async {
-    final CameraController? controller = cameraController;
-    if (controller == null || !controller.value.isRecordingVideo) {
-      return;
-    }
-    try {
-      final XFile videoFile = await controller.stopVideoRecording();
-      HapticFeedback.mediumImpact();
-      state = state.copyWith(
-        capabilities: state.capabilities.copyWith(isRecordingVideo: false),
-      );
-      _broadcastCapabilities();
-
-      try {
-        await Gal.putVideo(videoFile.path, album: 'CamLink');
-      } catch (_) {}
-
-      final int fileSize = await File(videoFile.path).length();
-      final String mediaId = _uuid.v4().substring(0, 10);
-      final CapturedMediaItem item = CapturedMediaItem(
-        id: mediaId,
-        timestampMs: DateTime.now().millisecondsSinceEpoch,
-        thumbPath: '/media/thumb/$mediaId',
-        fullPath: '/media/full/$mediaId',
-        isVideo: true,
-        width: 1920,
-        height: 1080,
-        fileSizeBytes: fileSize,
-      );
-
-      _server.registerCapturedMedia(
-        RegisteredMediaFile(
-          item: item,
-          fullFilePath: videoFile.path,
-          thumbnailBytes: state.lastCapturedThumb ?? Uint8List(0),
-        ),
-      );
-      state = state.copyWith(capturedCount: state.capturedCount + 1);
-    } catch (e) {
-      state = state.copyWith(errorMessage: '保存录像失败: $e');
-    }
-  }
-
-  Future<void> switchCamera() async {
-    final bool nextFront = !state.capabilities.isFrontCamera;
-    if (state.capabilities.streamMode == StreamEngineMode.webrtcHardware) {
-      await webrtcService.startHostMedia(
-        frontCamera: nextFront,
-        enableAudio: webrtcService.isIntercomEnabled,
-      );
-      state = state.copyWith(
-        capabilities: state.capabilities.copyWith(isFrontCamera: nextFront),
-      );
-      _broadcastCapabilities();
-      if (state.connectedViewers > 0) {
-        await webrtcService.createAndSendHostOffer(
-          sendSignaling: _server.broadcastControl,
-        );
-      }
-      return;
-    }
-    await _initNativeCamera(front: nextFront);
-  }
-
-  Future<void> setZoom(double zoom) async {
-    final CameraController? controller = cameraController;
-    final double clamped = zoom.clamp(
-      state.capabilities.minZoom,
-      state.capabilities.maxZoom,
-    );
-    if (controller != null && controller.value.isInitialized) {
-      try {
-        await controller.setZoomLevel(clamped);
-      } catch (_) {}
-    }
     state = state.copyWith(
-      capabilities: state.capabilities.copyWith(currentZoom: clamped),
+      localIps: ips,
+      screenInfo: state.screenInfo.copyWith(
+        isCasting: perms.isCasting,
+        accessibilityEnabled: perms.accessibilityEnabled,
+        overlayEnabled: perms.overlayEnabled,
+        gallerySyncEnabled: perms.gallerySyncEnabled,
+        isPrivacyPaused: perms.isPrivacyPaused,
+      ),
     );
-    _broadcastCapabilities();
-  }
-
-  Future<void> setFocusAndExposurePoint(Offset normalizedPt) async {
-    final CameraController? controller = cameraController;
-    final Offset clamped = Offset(
-      normalizedPt.dx.clamp(0.02, 0.98),
-      normalizedPt.dy.clamp(0.02, 0.98),
-    );
-    if (controller != null && controller.value.isInitialized) {
-      try {
-        await controller.setFocusMode(FocusMode.auto);
-        await controller.setFocusPoint(clamped);
-      } catch (_) {}
-      try {
-        await controller.setExposureMode(ExposureMode.auto);
-        await controller.setExposurePoint(clamped);
-      } catch (_) {}
-    }
-
-    state = state.copyWith(lastFocusPoint: clamped);
-    _focusClearTimer?.cancel();
-    _focusClearTimer = Timer(const Duration(milliseconds: 1800), () {
-      if (!_disposed) {
-        state = state.copyWith(clearFocusPoint: true);
-      }
-    });
-  }
-
-  Future<void> setExposureOffset(double ev) async {
-    final CameraController? controller = cameraController;
-    final double clamped = ev.clamp(
-      state.capabilities.minExposureOffset,
-      state.capabilities.maxExposureOffset,
-    );
-    if (controller != null && controller.value.isInitialized) {
-      try {
-        await controller.setExposureOffset(clamped);
-      } catch (_) {}
-    }
-    state = state.copyWith(
-      capabilities: state.capabilities.copyWith(currentExposureOffset: clamped),
-    );
-    _broadcastCapabilities();
-  }
-
-  Future<void> setFlashMode(FlashControlMode mode) async {
-    final CameraController? controller = cameraController;
-    if (controller != null && controller.value.isInitialized) {
-      try {
-        final FlashMode mapped = switch (mode) {
-          FlashControlMode.off => FlashMode.off,
-          FlashControlMode.auto => FlashMode.auto,
-          FlashControlMode.always => FlashMode.always,
-          FlashControlMode.torch => FlashMode.torch,
-        };
-        await controller.setFlashMode(mapped);
-      } catch (_) {}
-    }
-    state = state.copyWith(
-      capabilities: state.capabilities.copyWith(flashMode: mode),
-    );
-    _broadcastCapabilities();
-  }
-
-  void setCaptureMode(CaptureMode mode) {
-    if (state.capabilities.isRecordingVideo) {
-      return;
-    }
-    state = state.copyWith(
-      capabilities: state.capabilities.copyWith(captureMode: mode),
-    );
-    _broadcastCapabilities();
-  }
-
-  void setStreamQuality({required bool highQuality}) {
-    _encoder.targetLongSide = highQuality ? 720 : 540;
-    _encoder.jpegQuality = highQuality ? 68 : 54;
-    state = state.copyWith(isHighQualityStream: highQuality);
-  }
-
-  /// Toggles between Single-Owner Native Pro Photo mode (full-res photos +
-  /// optical zoom/focus + live Isolate stream) and Pure Hardware WebRTC H.264 +
-  /// Two-Way Intercom mode.
-  Future<void> setStreamEngineMode(StreamEngineMode targetMode) async {
-    if (state.capabilities.streamMode == targetMode) {
-      return;
-    }
-    if (targetMode == StreamEngineMode.webrtcHardware) {
-      await _disposeCameraController();
-      await webrtcService.startHostMedia(
-        frontCamera: state.capabilities.isFrontCamera,
-        enableAudio: true,
-      );
-      state = state.copyWith(
-        capabilities: state.capabilities.copyWith(streamMode: targetMode),
-      );
-      _broadcastCapabilities();
-      if (state.connectedViewers > 0) {
-        await webrtcService.createAndSendHostOffer(
-          sendSignaling: _server.broadcastControl,
-        );
-      }
-    } else {
-      await webrtcService.closeAll();
-      await _initNativeCamera(front: state.capabilities.isFrontCamera);
-    }
-  }
-
-  /// Refreshes local IPv4 addresses (e.g., after turning on Personal Hotspot or Wi-Fi).
-  Future<void> refreshNetworkAddresses() async {
-    final List<String> ips = await NetworkUtils.listLocalIpv4Addresses();
-    state = state.copyWith(localIps: ips);
     await _mdns.startBroadcast(state.pairingPayload);
+    _broadcastScreenInfo();
   }
 
-  /// Starts Android's zero-mobile-data `LocalOnlyHotspot` and updates the QR code.
+  Future<void> openAccessibilitySettings() =>
+      _castBridge.openAccessibilitySettings();
+
+  Future<void> openOverlaySettings() => _castBridge.openOverlaySettings();
+
+  Future<void> requestGalleryPermission() async {
+    final bool granted =
+        await _castBridge.requestGalleryAndNotificationPermissions();
+    if (_disposed) return;
+    state = state.copyWith(
+      screenInfo: state.screenInfo.copyWith(gallerySyncEnabled: granted),
+    );
+    _broadcastScreenInfo();
+  }
+
+  // --- App Whitelist Privacy Shield Controls ---
+
+  Future<void> setWhitelistEnabled(bool enabled) async {
+    state = state.copyWith(
+      screenInfo: state.screenInfo.copyWith(
+        whitelistEnabled: enabled,
+        isPrivacyPaused: enabled ? state.screenInfo.isPrivacyPaused : false,
+        privacyReason: enabled ? state.screenInfo.privacyReason : '',
+      ),
+    );
+    await _castBridge.updateWhitelist(
+      enabled: enabled,
+      packages: state.whitelistedPackages,
+    );
+    _broadcastScreenInfo();
+  }
+
+  Future<void> toggleAppInWhitelist(String packageName) async {
+    final Set<String> next = Set<String>.from(state.whitelistedPackages);
+    if (next.contains(packageName)) {
+      next.remove(packageName);
+    } else {
+      next.add(packageName);
+    }
+    state = state.copyWith(whitelistedPackages: next);
+    await _castBridge.updateWhitelist(
+      enabled: state.screenInfo.whitelistEnabled,
+      packages: next,
+    );
+  }
+
+  Future<void> selectOnlyCameraAppsInWhitelist() async {
+    final Set<String> cameras = state.installedApps
+        .where((InstalledAppItem a) => a.isCameraApp)
+        .map((InstalledAppItem a) => a.packageName)
+        .toSet();
+    state = state.copyWith(whitelistedPackages: cameras);
+    await _castBridge.updateWhitelist(
+      enabled: state.screenInfo.whitelistEnabled,
+      packages: cameras,
+    );
+  }
+
+  // --- Screen Cast & System OEM Camera Controls ---
+
+  Future<void> startScreenCast({bool openCamera = true}) async {
+    await _castBridge.updateWhitelist(
+      enabled: state.screenInfo.whitelistEnabled,
+      packages: state.whitelistedPackages,
+    );
+    await _castBridge.setStreamQuality(state.screenInfo.qualityPreset);
+    await _castBridge.setViewerCount(state.connectedViewers);
+
+    final bool started =
+        await _castBridge.startScreenCast(openCamera: openCamera);
+    if (_disposed) return;
+
+    if (!started) {
+      state = state.copyWith(
+        statusMessage: '已取消投屏授权，可再次点击开启',
+      );
+      return;
+    }
+
+    state = state.copyWith(
+      screenInfo: state.screenInfo.copyWith(isCasting: true),
+      statusMessage: openCamera ? '投屏已启动并切换至系统原相机' : '投屏已启动',
+      clearError: true,
+    );
+    _broadcastScreenInfo();
+  }
+
+  Future<void> stopScreenCast() async {
+    await _castBridge.stopScreenCast();
+    if (_disposed) return;
+    state = state.copyWith(
+      screenInfo: state.screenInfo.copyWith(
+        isCasting: false,
+        isPrivacyPaused: false,
+        privacyReason: '',
+      ),
+      statusMessage: '已停止屏幕投屏',
+    );
+    _broadcastScreenInfo();
+  }
+
+  Future<void> openSystemCamera() async {
+    await _castBridge.openSystemCamera();
+  }
+
+  Future<void> setQualityPreset(StreamQualityPreset preset) async {
+    state = state.copyWith(
+      screenInfo: state.screenInfo.copyWith(qualityPreset: preset),
+    );
+    await _castBridge.setStreamQuality(preset);
+    _broadcastScreenInfo();
+  }
+
+  // --- Outdoor Zero-Data LocalOnlyHotspot ---
+
   Future<void> enableAndroidLocalHotspot() async {
     try {
       final LocalHotspotInfo info = await _hotspot.startLocalOnlyHotspot();
@@ -849,76 +389,219 @@ class HostSessionController extends Notifier<HostSessionState> {
     );
   }
 
-  /// Embeds iPhone Personal Hotspot (or manual hotspot) SSID & password into
-  /// the QR code so the other phone auto-joins Wi-Fi upon scanning.
-  Future<void> setManualHotspotCredentials({
-    required String ssid,
-    required String password,
-  }) async {
-    final List<String> ips = await NetworkUtils.listLocalIpv4Addresses();
-    // Ensure iOS Personal Hotspot standard gateway IP 172.20.10.1 is included on iOS.
-    final List<String> merged = <String>[
-      ...ips,
-      if (Platform.isIOS && !ips.contains('172.20.10.1')) '172.20.10.1',
-    ];
-    state = state.copyWith(
-      hotspotSsid: ssid.trim().isEmpty ? null : ssid.trim(),
-      hotspotPassword: password.trim(),
-      clearHotspot: ssid.trim().isEmpty,
-      localIps: merged,
-    );
-  }
+  // --- Native Events (Cast Lifecycle, Privacy Shield & OEM Gallery Photo Sync) ---
 
-  void clearOverlayStrokes() {
-    state = state.copyWith(overlayStrokes: const <OverlayStroke>[]);
-  }
+  Future<void> _handleNativeEvent(Map<String, dynamic> event) async {
+    if (_disposed) return;
+    final String kind = (event['event'] as String?) ?? '';
 
-  void toggleGrid() {
-    state = state.copyWith(showGrid: !state.showGrid);
-  }
+    switch (kind) {
+      case 'cast_started':
+        final int w = (event['screenWidth'] as num?)?.toInt() ?? 1080;
+        final int h = (event['screenHeight'] as num?)?.toInt() ?? 2400;
+        state = state.copyWith(
+          screenInfo: state.screenInfo.copyWith(
+            isCasting: true,
+            screenWidth: w,
+            screenHeight: h,
+          ),
+        );
+        _broadcastScreenInfo();
 
-  void _broadcastCapabilities() {
-    _sendControl(ProtocolMessage.capabilities(state.capabilities));
-  }
+      case 'cast_stopped':
+        state = state.copyWith(
+          screenInfo: state.screenInfo.copyWith(
+            isCasting: false,
+            isPrivacyPaused: false,
+            privacyReason: '',
+          ),
+        );
+        _broadcastScreenInfo();
 
-  void _sendControl(ProtocolMessage msg) {
-    if (!webrtcService.sendOverDataChannel(msg)) {
-      _server.broadcastControl(msg);
-    } else {
-      // Keep WS control synced if multiple viewers are watching.
-      _server.broadcastControl(msg);
-    }
-  }
+      case 'privacy_changed':
+        final bool paused = (event['isPrivacyPaused'] as bool?) ?? false;
+        final String reason = (event['privacyReason'] as String?) ?? '';
+        state = state.copyWith(
+          screenInfo: state.screenInfo.copyWith(
+            isPrivacyPaused: paused,
+            privacyReason: reason,
+          ),
+        );
+        _broadcastScreenInfo();
 
-  Future<void> _disposeCameraController() async {
-    final CameraController? existing = cameraController;
-    cameraController = null;
-    if (existing != null) {
-      try {
-        if (existing.value.isStreamingImages) {
-          await existing.stopImageStream();
+      case 'new_photo':
+        final String? filePath = event['filePath'] as String?;
+        if (filePath != null && filePath.isNotEmpty) {
+          await _registerNewOemPhoto(
+            filePath: filePath,
+            fallbackWidth: (event['width'] as num?)?.toInt() ?? 0,
+            fallbackHeight: (event['height'] as num?)?.toInt() ?? 0,
+            fileSizeBytes: (event['fileSizeBytes'] as num?)?.toInt() ?? 0,
+          );
         }
-      } catch (_) {}
-      try {
-        await existing.dispose();
-      } catch (_) {}
     }
+  }
+
+  Future<void> _registerNewOemPhoto({
+    required String filePath,
+    required int fallbackWidth,
+    required int fallbackHeight,
+    required int fileSizeBytes,
+  }) async {
+    try {
+      final File f = File(filePath);
+      if (!await f.exists()) return;
+
+      final ThumbnailResult? thumb =
+          await _thumbnailEncoder.generatePhotoThumbnail(filePath);
+      if (_disposed) return;
+
+      final Uint8List thumbBytes =
+          thumb?.jpegBytes ?? await f.readAsBytes();
+      final String mediaId = _uuid.v4().substring(0, 10);
+
+      final CapturedMediaItem item = CapturedMediaItem(
+        id: mediaId,
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+        thumbPath: '/media/thumb/$mediaId',
+        fullPath: '/media/full/$mediaId',
+        isVideo: false,
+        width: (thumb?.width ?? 0) > 0 ? thumb!.width : fallbackWidth,
+        height: (thumb?.height ?? 0) > 0 ? thumb!.height : fallbackHeight,
+        fileSizeBytes: fileSizeBytes > 0 ? fileSizeBytes : await f.length(),
+      );
+
+      _server.registerCapturedMedia(
+        RegisteredMediaFile(
+          item: item,
+          fullFilePath: filePath,
+          thumbnailBytes: thumbBytes,
+        ),
+      );
+
+      state = state.copyWith(
+        syncedPhotoCount: state.syncedPhotoCount + 1,
+        lastCapturedThumb: thumbBytes,
+      );
+    } catch (_) {}
+  }
+
+  // --- Incoming Viewer Remote Control Commands ---
+
+  Future<void> _handleViewerCommand(ProtocolMessage msg) async {
+    if (_disposed) return;
+
+    switch (msg.type) {
+      case ProtocolMessage.typeHello:
+        _broadcastScreenInfo();
+
+      case ProtocolMessage.typeRemoteTap:
+        final double x = (msg.payload['x'] as num?)?.toDouble() ?? 0.5;
+        final double y = (msg.payload['y'] as num?)?.toDouble() ?? 0.5;
+        await _castBridge.injectRemoteTap(x, y);
+
+      case ProtocolMessage.typeRemoteSwipe:
+        final double x1 = (msg.payload['x1'] as num?)?.toDouble() ?? 0.5;
+        final double y1 = (msg.payload['y1'] as num?)?.toDouble() ?? 0.5;
+        final double x2 = (msg.payload['x2'] as num?)?.toDouble() ?? 0.5;
+        final double y2 = (msg.payload['y2'] as num?)?.toDouble() ?? 0.5;
+        final int durationMs =
+            (msg.payload['durationMs'] as num?)?.toInt() ?? 260;
+        await _castBridge.injectRemoteSwipe(
+          x1: x1,
+          y1: y1,
+          x2: x2,
+          y2: y2,
+          durationMs: durationMs,
+        );
+
+      case ProtocolMessage.typeRemoteShutter:
+        final double x = (msg.payload['x'] as num?)?.toDouble() ?? 0.5;
+        final double y = (msg.payload['y'] as num?)?.toDouble() ?? 0.87;
+        final int delaySec = (msg.payload['delaySec'] as num?)?.toInt() ?? 0;
+        await _triggerRemoteShutterWithCountdown(x, y, delaySec);
+
+      case ProtocolMessage.typeOpenCamera:
+        await _castBridge.openSystemCamera();
+
+      case ProtocolMessage.typeSetStreamQuality:
+        final StreamQualityPreset preset = StreamQualityPreset.values
+            .firstWhere(
+              (StreamQualityPreset p) => p.name == msg.payload['preset'],
+              orElse: () => StreamQualityPreset.balanced720p,
+            );
+        await setQualityPreset(preset);
+
+      case ProtocolMessage.typeOverlaySync:
+        final bool showGrid = (msg.payload['showGrid'] as bool?) ?? false;
+        final List<OverlayStroke> strokes =
+            (msg.payload['strokes'] as List<dynamic>? ?? <dynamic>[])
+                .map(
+                  (dynamic e) =>
+                      OverlayStroke.fromJson(e as Map<String, dynamic>),
+                )
+                .toList();
+        await _castBridge.updateOverlayStrokes(
+          showGrid: showGrid,
+          strokes: strokes,
+        );
+
+      case ProtocolMessage.typeDirectionNudge:
+        final DirectionNudge? nudge = DirectionNudge.values
+            .where((DirectionNudge n) => n.name == msg.payload['nudge'])
+            .firstOrNull;
+        if (nudge != null) {
+          await _castBridge.showOverlayNudge(nudge.label);
+        }
+    }
+  }
+
+  Future<void> _triggerRemoteShutterWithCountdown(
+    double normX,
+    double normY,
+    int delaySec,
+  ) async {
+    _countdownTimer?.cancel();
+    if (delaySec <= 0) {
+      await _castBridge.injectRemoteTap(normX, normY);
+      return;
+    }
+
+    int remaining = delaySec;
+    await _castBridge.updateOverlayCountdown(remaining);
+    _server.broadcastControl(ProtocolMessage.countdownTick(remaining));
+
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (Timer t) {
+      if (_disposed) {
+        t.cancel();
+        return;
+      }
+      remaining -= 1;
+      unawaited(_castBridge.updateOverlayCountdown(remaining));
+      _server.broadcastControl(ProtocolMessage.countdownTick(remaining));
+
+      if (remaining <= 0) {
+        t.cancel();
+        unawaited(_castBridge.injectRemoteTap(normX, normY));
+      }
+    });
+  }
+
+  void _broadcastScreenInfo() {
+    _server.broadcastControl(ProtocolMessage.hostScreenInfo(state.screenInfo));
   }
 
   void _cleanup() {
     _disposed = true;
-    _nudgeClearTimer?.cancel();
-    _focusClearTimer?.cancel();
     _countdownTimer?.cancel();
     _wsControlSub?.cancel();
-    _dcControlSub?.cancel();
     _viewerCountSub?.cancel();
-    _accelSub?.cancel();
-    unawaited(_disposeCameraController());
-    unawaited(webrtcService.dispose());
+    _frameSub?.cancel();
+    _castEventsSub?.cancel();
+    unawaited(_castBridge.stopScreenCast());
     unawaited(_hotspot.stopLocalOnlyHotspot());
     unawaited(_mdns.dispose());
     unawaited(_server.dispose());
-    unawaited(_encoder.dispose());
+    unawaited(_thumbnailEncoder.dispose());
   }
 }
