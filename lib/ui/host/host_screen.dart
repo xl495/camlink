@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/host_screen_info.dart';
 import '../../state/host_session_controller.dart';
+import '../../theme/cam_tokens.dart';
+import '../widgets/cam_widgets.dart';
 import 'host_pairing_sheet.dart';
 import 'host_whitelist_sheet.dart';
 
@@ -16,14 +20,40 @@ class HostScreen extends ConsumerStatefulWidget {
 
 class _HostScreenState extends ConsumerState<HostScreen>
     with WidgetsBindingObserver {
+  Timer? _elapsedTimer;
+  DateTime? _castStartedAt;
+  String _elapsedText = '00:00:00';
+  String? _copiedUrlKey;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final bool casting = ref.read(hostSessionProvider).screenInfo.isCasting;
+      if (casting) {
+        _castStartedAt ??= DateTime.now();
+        final int sec = DateTime.now().difference(_castStartedAt!).inSeconds;
+        final String formatted = <int>[
+          sec ~/ 3600,
+          (sec ~/ 60) % 60,
+          sec % 60,
+        ].map((int n) => n.toString().padLeft(2, '0')).join(':');
+        if (mounted && formatted != _elapsedText) {
+          setState(() => _elapsedText = formatted);
+        }
+      } else if (_castStartedAt != null) {
+        _castStartedAt = null;
+        if (mounted) {
+          setState(() => _elapsedText = '00:00:00');
+        }
+      }
+    });
   }
 
   @override
   void dispose() {
+    _elapsedTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -53,288 +83,350 @@ class _HostScreenState extends ConsumerState<HostScreen>
     );
   }
 
+  Future<void> _copyWithFeedback(String key, String url) async {
+    if (url.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: url));
+    HapticFeedback.lightImpact();
+    setState(() => _copiedUrlKey = key);
+    Future<void>.delayed(const Duration(milliseconds: 1600), () {
+      if (mounted && _copiedUrlKey == key) {
+        setState(() => _copiedUrlKey = null);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final HostSessionState state = ref.watch(hostSessionProvider);
     final HostSessionController controller =
         ref.read(hostSessionProvider.notifier);
     final HostScreenInfo info = state.screenInfo;
+    final bool hasViewers = state.connectedViewers > 0;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0A0C10),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0A0C10),
-        foregroundColor: Colors.white,
-        title: const Text(
-          '📸 拍照主机控制台',
-          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
-        ),
-        actions: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: ActionChip(
-              backgroundColor: state.connectedViewers > 0
-                  ? const Color(0xFF30D158).withValues(alpha: 0.2)
-                  : const Color(0xFFFFD60A).withValues(alpha: 0.2),
-              side: BorderSide(
-                color: state.connectedViewers > 0
-                    ? const Color(0xFF30D158)
-                    : const Color(0xFFFFD60A),
-              ),
-              avatar: Icon(
-                state.connectedViewers > 0
-                    ? Icons.sensors_rounded
-                    : Icons.qr_code_2_rounded,
-                size: 16,
-                color: state.connectedViewers > 0
-                    ? const Color(0xFF30D158)
-                    : const Color(0xFFFFD60A),
-              ),
-              label: Text(
-                state.connectedViewers > 0
-                    ? '已连 ${state.connectedViewers} 台副机'
-                    : '展示配对码',
-                style: TextStyle(
-                  color: state.connectedViewers > 0
-                      ? const Color(0xFF30D158)
-                      : const Color(0xFFFFD60A),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
+      backgroundColor: CamColors.bg,
+      body: SafeArea(
+        child: Column(
+          children: <Widget>[
+            // Top bar matching prototype `.hdr`
+            SizedBox(
+              height: 56,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6, right: 16),
+                child: Row(
+                  children: <Widget>[
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(
+                        Icons.chevron_left_rounded,
+                        color: CamColors.text,
+                        size: 28,
+                      ),
+                    ),
+                    const Expanded(
+                      child: Text(
+                        '拍照主机控制台',
+                        style: TextStyle(
+                          color: CamColors.text,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: _openPairingSheet,
+                      borderRadius: BorderRadius.circular(17),
+                      child: Container(
+                        height: 34,
+                        padding: const EdgeInsets.symmetric(horizontal: 13),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(17),
+                          color: hasViewers
+                              ? CamColors.green.withValues(alpha: 0.10)
+                              : CamColors.amber.withValues(alpha: 0.09),
+                          border: Border.all(
+                            color: hasViewers
+                                ? CamColors.green.withValues(alpha: 0.28)
+                                : CamColors.amber.withValues(alpha: 0.32),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            if (hasViewers)
+                              const CamBreathingDot(color: CamColors.green)
+                            else
+                              const Icon(
+                                Icons.qr_code_2_rounded,
+                                size: 16,
+                                color: CamColors.amber,
+                              ),
+                            const SizedBox(width: 7),
+                            Text(
+                              hasViewers
+                                  ? '已连 ${state.connectedViewers} 台副机'
+                                  : '展示配对码',
+                              style: CamText.label.copyWith(
+                                color: hasViewers
+                                    ? CamColors.green
+                                    : CamColors.amber,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              onPressed: _openPairingSheet,
+            ),
+
+            // Scrollable Cards
+            Expanded(
+              child: state.isInitializing
+                  ? const Center(
+                      child: CircularProgressIndicator(color: CamColors.amber),
+                    )
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+                      children: <Widget>[
+                        if (state.hasActiveVpn) ...<Widget>[
+                          _buildVpnNotice(),
+                          const SizedBox(height: 12),
+                        ],
+                        _buildCastCard(state, info, controller),
+                        const SizedBox(height: 12),
+                        _buildWhitelistCard(state, info, controller),
+                        const SizedBox(height: 12),
+                        _buildPcWebcamCard(state, controller),
+                        const SizedBox(height: 12),
+                        _buildPermissionsCard(info, controller),
+                        const SizedBox(height: 12),
+                        _buildQualityCard(info, controller),
+                        if (state.errorMessage != null) ...<Widget>[
+                          const SizedBox(height: 12),
+                          CamCard(
+                            color: CamColors.red.withValues(alpha: 0.12),
+                            borderColor: CamColors.red.withValues(alpha: 0.35),
+                            padding: const EdgeInsets.all(14),
+                            child: Text(
+                              state.errorMessage!,
+                              style: CamText.caption
+                                  .copyWith(color: CamColors.redSoftText),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVpnNotice() {
+    return CamCard(
+      color: CamColors.amber.withValues(alpha: 0.09),
+      borderColor: CamColors.amber.withValues(alpha: 0.32),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: const Row(
+        children: <Widget>[
+          Icon(Icons.vpn_key_off_rounded, color: CamColors.amber, size: 18),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '检测到本机正在运行 VPN/代理，同 Wi-Fi 直连若受阻请关闭代理或改用「免流量本地热点」。',
+              style: TextStyle(
+                color: CamColors.text,
+                fontSize: 12,
+                height: 1.45,
+              ),
             ),
           ),
         ],
       ),
-      body: state.isInitializing
-          ? const Center(
-              child: CircularProgressIndicator(color: Color(0xFFFFD60A)),
-            )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
-              children: <Widget>[
-                if (state.hasActiveVpn) ...<Widget>[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFD60A).withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: const Color(0xFFFFD60A).withValues(alpha: 0.6),
-                      ),
-                    ),
-                    child: const Row(
-                      children: <Widget>[
-                        Icon(
-                          Icons.vpn_key_off_rounded,
-                          color: Color(0xFFFFD60A),
-                          size: 20,
-                        ),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            '检测到本机正在运行 VPN/代理软件，同 Wi-Fi 直连若受阻请暂时关闭代理，或开启「免流量本地热点」直连。',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              height: 1.4,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                _buildHeroCastCard(state, info, controller),
-                const SizedBox(height: 16),
-                _buildWhitelistPrivacyCard(state, info, controller),
-                const SizedBox(height: 16),
-                _buildPcWebcamCard(state, controller),
-                const SizedBox(height: 16),
-                _buildPermissionsChecklistCard(info, controller),
-                const SizedBox(height: 16),
-                _buildQualityAndHotspotCard(state, info, controller),
-                if (state.errorMessage != null) ...<Widget>[
-                  const SizedBox(height: 14),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFF453A).withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0xFFFF453A)),
-                    ),
-                    child: Text(
-                      state.errorMessage!,
-                      style: const TextStyle(color: Colors.white, fontSize: 12.5),
-                    ),
-                  ),
-                ],
-              ],
-            ),
     );
   }
 
-  Widget _buildHeroCastCard(
+  Widget _buildCastCard(
     HostSessionState state,
     HostScreenInfo info,
     HostSessionController controller,
   ) {
     final bool casting = info.isCasting;
 
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: casting
-              ? const <Color>[Color(0xFF132A1E), Color(0xFF101820)]
-              : const <Color>[Color(0xFF1B1F2B), Color(0xFF121620)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: casting
-              ? const Color(0xFF30D158).withValues(alpha: 0.6)
-              : const Color(0xFFFFD60A).withValues(alpha: 0.35),
-          width: 1.3,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Icon(
-                casting ? Icons.cast_connected_rounded : Icons.cast_rounded,
-                color: casting
-                    ? const Color(0xFF30D158)
-                    : const Color(0xFFFFD60A),
-                size: 28,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      casting ? '原相机投屏运行中' : '准备投屏系统原相机',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    Text(
-                      casting
-                          ? '已连接 ${state.connectedViewers} 台副机 • 已同步 ${state.syncedPhotoCount} 张原相机成片'
-                          : '100% 保留系统原相机的人像、滤镜、夜景与多摄专业设置',
-                      style: const TextStyle(
-                        color: Color(0xFF98A0B3),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 18),
-          if (!casting)
-            SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFFFFD60A),
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                ),
-                onPressed: () => controller.startScreenCast(openCamera: true),
-                icon: const Icon(Icons.play_arrow_rounded, size: 24),
-                label: const Text(
-                  '开启投屏并打开系统原相机',
-                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
-                ),
-              ),
-            )
-          else
-            Row(
+    return CamCard(
+      color: CamColors.surface2,
+      padding: const EdgeInsets.all(18),
+      child: !casting
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Expanded(
-                  child: SizedBox(
-                    height: 48,
-                    child: FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF30D158),
-                        foregroundColor: Colors.black,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                      onPressed: controller.openSystemCamera,
-                      icon: const Icon(Icons.camera_alt_rounded),
-                      label: const Text(
-                        '切回原相机',
-                        style: TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                    ),
-                  ),
+                const Text('投屏未开启', style: CamText.title),
+                const SizedBox(height: 4),
+                const Text(
+                  '开启后自动打开系统原相机，副机即可看到取景画面',
+                  style: CamText.caption,
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(height: 16),
                 SizedBox(
-                  height: 48,
-                  child: FilledButton.tonalIcon(
+                  width: double.infinity,
+                  height: 58,
+                  child: FilledButton.icon(
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFFF453A).withValues(alpha: 0.2),
-                      foregroundColor: const Color(0xFFFF453A),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
+                      backgroundColor: CamColors.amber,
+                      foregroundColor: CamColors.onAmber,
+                      shape: const RoundedRectangleBorder(
+                        borderRadius: CamRadius.md,
                       ),
                     ),
-                    onPressed: controller.stopScreenCast,
-                    icon: const Icon(Icons.stop_rounded),
+                    onPressed: () =>
+                        controller.startScreenCast(openCamera: true),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 22),
                     label: const Text(
-                      '停止投屏',
-                      style: TextStyle(fontWeight: FontWeight.w700),
+                      '开启投屏并打开系统原相机',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ),
               ],
-            ),
-          const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Colors.white24),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    const Row(
+                      children: <Widget>[
+                        CamBreathingDot(color: CamColors.green),
+                        SizedBox(width: 9),
+                        Text('正在投屏', style: CamText.title),
+                      ],
                     ),
-                  ),
-                  onPressed: _openPairingSheet,
-                  icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                  label: Text(
-                    state.isProgrammaticHotspotActive
-                        ? '免流量热点已开 (查看二维码)'
-                        : '配对二维码 / 户外热点',
-                    style: const TextStyle(fontSize: 12.5),
-                  ),
+                    Text(_elapsedText, style: CamText.mono),
+                  ],
                 ),
-              ),
-            ],
-          ),
-        ],
-      ),
+                const SizedBox(height: 10),
+                const CamLiveWaveform(height: 62),
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            info.isPrivacyPaused ? '已暂停' : '直连中',
+                            style: CamText.monoLg.copyWith(
+                              color: info.isPrivacyPaused
+                                  ? CamColors.redSoftText
+                                  : CamColors.green,
+                            ),
+                          ),
+                          const Text('状态', style: CamText.micro),
+                        ],
+                      ),
+                    ),
+                    _statDivider(),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '${info.qualityPreset.maxLongSide}P',
+                            style: CamText.monoLg,
+                          ),
+                          Text(
+                            '${info.qualityPreset.targetFps}fps',
+                            style: CamText.micro,
+                          ),
+                        ],
+                      ),
+                    ),
+                    _statDivider(),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '${state.syncedPhotoCount}',
+                            style: CamText.monoLg,
+                          ),
+                          const Text('已同步照片', style: CamText.micro),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      flex: 13,
+                      child: SizedBox(
+                        height: 50,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: CamColors.amber,
+                            foregroundColor: CamColors.onAmber,
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: CamRadius.md,
+                            ),
+                          ),
+                          onPressed: controller.openSystemCamera,
+                          icon: const Icon(Icons.camera_alt_rounded, size: 19),
+                          label: const Text(
+                            '切回原相机',
+                            style: CamText.button,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 10,
+                      child: SizedBox(
+                        height: 50,
+                        child: FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                CamColors.red.withValues(alpha: 0.13),
+                            foregroundColor: CamColors.redSoftText,
+                            side: BorderSide(
+                              color: CamColors.red.withValues(alpha: 0.28),
+                            ),
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: CamRadius.md,
+                            ),
+                          ),
+                          onPressed: controller.stopScreenCast,
+                          icon: const Icon(Icons.stop_rounded, size: 20),
+                          label: const Text('停止投屏', style: CamText.button),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
     );
   }
 
-  Widget _buildWhitelistPrivacyCard(
+  Widget _statDivider() {
+    return Container(
+      width: 1,
+      height: 36,
+      margin: const EdgeInsets.only(right: 12),
+      color: CamColors.line,
+    );
+  }
+
+  Widget _buildWhitelistCard(
     HostSessionState state,
     HostScreenInfo info,
     HostSessionController controller,
@@ -345,263 +437,134 @@ class _HostScreenState extends ConsumerState<HostScreen>
         .take(5)
         .toList();
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141821),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: info.whitelistEnabled
-              ? const Color(0xFF30D158).withValues(alpha: 0.4)
-              : Colors.white12,
-        ),
-      ),
+    return CamCard(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Icon(
-                Icons.shield_rounded,
-                color: Color(0xFF30D158),
-                size: 22,
+              _iconTile(
+                Icons.shield_outlined,
+                color: info.whitelistEnabled ? CamColors.green : CamColors.text3,
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 12),
               const Expanded(
-                child: Text(
-                  '白名单应用隐私保护',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w800,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text('仅白名单应用允许投屏', style: CamText.title),
+                    Text('切出自动黑屏防泄密', style: CamText.caption),
+                  ],
                 ),
               ),
               Switch(
                 value: info.whitelistEnabled,
-                activeThumbColor: const Color(0xFF30D158),
+                activeTrackColor: CamColors.green,
+                activeThumbColor: const Color(0xFFE9ECF1),
                 onChanged: controller.setWhitelistEnabled,
               ),
             ],
           ),
-          const Text(
-            '开启后，只有下方白名单内的相机 App 才会投屏；切到微信、相册或桌面时副机自动黑屏并锁定远程触控，防止隐私外泄。',
-            style: TextStyle(
-              color: Color(0xFF98A0B3),
-              fontSize: 12,
-              height: 1.45,
+          AnimatedOpacity(
+            opacity: info.whitelistEnabled ? 1.0 : 0.38,
+            duration: CamMotion.base,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                if (allowedNames.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      for (final String name in allowedNames)
+                        Container(
+                          height: 32,
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                          decoration: BoxDecoration(
+                            color: CamColors.surface3,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: CamColors.edgeStroke),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              const Icon(
+                                Icons.check_rounded,
+                                size: 14,
+                                color: CamColors.green,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(name, style: CamText.label),
+                            ],
+                          ),
+                        ),
+                      if (state.whitelistedPackages.length > allowedNames.length)
+                        Container(
+                          height: 32,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: CamColors.surface3,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: CamColors.edgeStroke),
+                          ),
+                          child: Text(
+                            '+${state.whitelistedPackages.length - allowedNames.length}',
+                            style: CamText.mono,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (info.whitelistEnabled &&
+                    state.whitelistedPackages.isEmpty) ...<Widget>[
+                  const SizedBox(height: 12),
+                  const Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 15,
+                        color: CamColors.redSoftText,
+                      ),
+                      SizedBox(width: 6),
+                      Text(
+                        '未勾选任何应用，投屏将一直黑屏',
+                        style: TextStyle(
+                          color: CamColors.redSoftText,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
             ),
           ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 7,
-            runSpacing: 7,
-            children: <Widget>[
-              for (final String name in allowedNames)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF30D158).withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '✓ $name',
-                    style: const TextStyle(
-                      color: Color(0xFF30D158),
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              if (state.whitelistedPackages.length > allowedNames.length)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white10,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '+${state.whitelistedPackages.length - allowedNames.length} 个应用',
-                    style: const TextStyle(color: Colors.white70, fontSize: 11.5),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF1E2636),
-                foregroundColor: Colors.white,
-              ),
-              onPressed: _openWhitelistSheet,
-              icon: const Icon(Icons.checklist_rounded, size: 18),
-              label: Text(
-                '管理白名单应用（已选 ${state.whitelistedPackages.length} 个）',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPermissionsChecklistCard(
-    HostScreenInfo info,
-    HostSessionController controller,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141821),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const Text(
-            '推荐系统权限自检（一次授权长期生效）',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 14.5,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 10),
-          _permRow(
-            title: '无障碍服务（远程触控原相机 + 白名单监测）',
-            subtitle: info.accessibilityEnabled
-                ? '已开启：副机可直接点按原相机，且切出白名单自动黑屏'
-                : '未开启：请去无障碍列表开启「CamLink 原相机遥控与白名单保护」',
-            granted: info.accessibilityEnabled,
-            onTap: controller.openAccessibilitySettings,
-          ),
-          const Divider(color: Colors.white10, height: 18),
-          _permRow(
-            title: '悬浮窗权限（构图框 & 机位提示浮在原相机上方）',
-            subtitle: info.overlayEnabled
-                ? '已开启：副机画的站位框、箭头和倒计时会直接浮在原相机上'
-                : '未开启：点击授权悬浮显示在其它应用上层',
-            granted: info.overlayEnabled,
-            onTap: controller.openOverlaySettings,
-          ),
-          const Divider(color: Colors.white10, height: 18),
-          _permRow(
-            title: '系统相册权限（原相机拍完自动同步给副机）',
-            subtitle: info.gallerySyncEnabled
-                ? '已开启：原相机刚出片即刻传预览图到副机检查表情'
-                : '未开启：点击授权读取系统新拍摄照片',
-            granted: info.gallerySyncEnabled,
-            onTap: controller.requestGalleryPermission,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _permRow({
-    required String title,
-    required String subtitle,
-    required bool granted,
-    required VoidCallback onTap,
-  }) {
-    return Row(
-      children: <Widget>[
-        Icon(
-          granted ? Icons.check_circle_rounded : Icons.error_outline_rounded,
-          color: granted ? const Color(0xFF30D158) : const Color(0xFFFFD60A),
-          size: 22,
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: <Widget>[
               Text(
-                title,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
+                '已允许 ${state.whitelistedPackages.length} 个应用',
+                style: CamText.caption,
               ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: const TextStyle(
-                  color: Color(0xFF98A0B3),
-                  fontSize: 11.5,
+              TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: CamColors.amber,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: _openWhitelistSheet,
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text('管理白名单', style: TextStyle(fontSize: 13.5)),
+                    Icon(Icons.chevron_right_rounded, size: 17),
+                  ],
                 ),
               ),
             ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        TextButton(
-          onPressed: onTap,
-          child: Text(
-            granted ? '已就绪' : '去开启',
-            style: TextStyle(
-              color: granted ? const Color(0xFF30D158) : const Color(0xFFFFD60A),
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildQualityAndHotspotCard(
-    HostSessionState state,
-    HostScreenInfo info,
-    HostSessionController controller,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141821),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const Text(
-            '投屏清晰度档位',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 10),
-          SegmentedButton<StreamQualityPreset>(
-            segments: StreamQualityPreset.values
-                .map(
-                  (StreamQualityPreset p) => ButtonSegment<StreamQualityPreset>(
-                    value: p,
-                    label: Text(
-                      p.label,
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                )
-                .toList(),
-            selected: <StreamQualityPreset>{info.qualityPreset},
-            onSelectionChanged: (Set<StreamQualityPreset> set) {
-              if (set.isNotEmpty) {
-                controller.setQualityPreset(set.first);
-              }
-            },
           ),
         ],
       ),
@@ -615,100 +578,78 @@ class _HostScreenState extends ConsumerState<HostScreen>
     final String pcUrl = state.pcMonitorUrl;
     final String obsUrl = state.obsMjpegUrl;
 
-    void copyUrl(String url, String label) {
-      if (url.isEmpty) return;
-      Clipboard.setData(ClipboardData(text: url));
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已复制 $label：$url'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141821),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFF64D2FF).withValues(alpha: 0.35),
-        ),
-      ),
+    return CamCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Icon(
-                Icons.computer_rounded,
-                color: Color(0xFF64D2FF),
-                size: 22,
-              ),
-              const SizedBox(width: 8),
+              _iconTile(Icons.laptop_mac_rounded, color: CamColors.ice),
+              const SizedBox(width: 12),
               const Expanded(
-                child: Text(
-                  '💻 电脑网页测试 / 无线摄像头模式',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text('电脑无线摄像头', style: CamText.title),
+                    Text('浏览器测试画面，或接入 OBS', style: CamText.caption),
+                  ],
                 ),
               ),
               IconButton(
-                visualDensity: VisualDensity.compact,
                 tooltip: '刷新电脑访问地址',
                 onPressed: controller.refreshPermissionsAndNetwork,
                 icon: const Icon(
                   Icons.refresh_rounded,
-                  color: Colors.white60,
-                  size: 18,
+                  color: CamColors.text3,
+                  size: 19,
                 ),
               ),
             ],
           ),
-          const Text(
-            '电脑与手机连同一 Wi-Fi（或电脑连手机热点），免装软件直接用浏览器打开下方地址即可测试投屏与鼠标遥控；或接入 OBS 虚拟摄像头供腾讯会议 / Zoom / 微信视频使用。',
-            style: TextStyle(
-              color: Color(0xFF98A0B3),
-              fontSize: 12,
-              height: 1.45,
-            ),
-          ),
-          const SizedBox(height: 10),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            value: state.cleanWebcamMode,
-            activeThumbColor: const Color(0xFF64D2FF),
-            title: const Text(
-              '纯净摄像头模式（隐藏浮窗状态条 + 切 1080P）',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+          const SizedBox(height: 14),
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '纯净摄像头模式',
+                      style: TextStyle(
+                        color: CamColors.text,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    Text('隐藏浮窗 + 1080P', style: CamText.caption),
+                  ],
+                ),
               ),
-            ),
-            onChanged: controller.setCleanWebcamMode,
+              Switch(
+                value: state.cleanWebcamMode,
+                activeTrackColor: CamColors.ice,
+                activeThumbColor: const Color(0xFFE9ECF1),
+                onChanged: controller.setCleanWebcamMode,
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 12),
           if (pcUrl.isEmpty)
-            const Text(
-              '暂未检测到 Wi-Fi 或热点 IP，请连接 Wi-Fi 或开启上方热点后点击刷新。',
-              style: TextStyle(color: Color(0xFFFFD60A), fontSize: 12),
+            Text(
+              '连接 Wi-Fi 或开启热点后即可显示电脑访问地址',
+              style: CamText.caption.copyWith(color: CamColors.amber),
             )
           else ...<Widget>[
-            _urlCopyRow(
-              label: '电脑浏览器监看 / 遥控测试地址',
+            _buildRecessedUrlBox(
+              urlKey: 'pc',
+              label: '电脑浏览器监看地址',
               url: pcUrl,
-              onCopy: () => copyUrl(pcUrl, '电脑网页地址'),
             ),
-            const SizedBox(height: 8),
-            _urlCopyRow(
-              label: 'OBS 虚拟摄像头 MJPEG 流地址',
+            const SizedBox(height: 10),
+            _buildRecessedUrlBox(
+              urlKey: 'obs',
+              label: 'OBS MJPEG 流地址',
               url: obsUrl,
-              onCopy: () => copyUrl(obsUrl, 'OBS MJPEG 流地址'),
             ),
           ],
         ],
@@ -716,16 +657,18 @@ class _HostScreenState extends ConsumerState<HostScreen>
     );
   }
 
-  Widget _urlCopyRow({
+  Widget _buildRecessedUrlBox({
+    required String urlKey,
     required String label,
     required String url,
-    required VoidCallback onCopy,
   }) {
+    final bool copied = _copiedUrlKey == urlKey;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
       decoration: BoxDecoration(
-        color: Colors.black38,
-        borderRadius: BorderRadius.circular(12),
+        color: CamColors.recessed,
+        borderRadius: CamRadius.sm,
+        border: Border.all(color: const Color(0x0EFFFFFF)),
       ),
       child: Row(
         children: <Widget>[
@@ -733,36 +676,219 @@ class _HostScreenState extends ConsumerState<HostScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  label,
-                  style: const TextStyle(
-                    color: Colors.white60,
-                    fontSize: 11,
-                  ),
-                ),
+                Text(label, style: CamText.micro),
                 const SizedBox(height: 2),
                 Text(
                   url,
-                  style: const TextStyle(
-                    color: Color(0xFF64D2FF),
-                    fontSize: 12,
-                    fontFamily: 'monospace',
-                  ),
+                  style: CamText.mono.copyWith(color: CamColors.ice),
                 ),
               ],
             ),
           ),
-          IconButton(
-            tooltip: '复制地址',
-            onPressed: onCopy,
-            icon: const Icon(
-              Icons.copy_rounded,
-              color: Colors.white70,
-              size: 18,
+          const SizedBox(width: 6),
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: copied ? CamColors.green : CamColors.text2,
+              minimumSize: const Size(64, 42),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            onPressed: () => _copyWithFeedback(urlKey, url),
+            icon: Icon(
+              copied ? Icons.check_rounded : Icons.copy_rounded,
+              size: 15,
+            ),
+            label: Text(
+              copied ? '已复制' : '复制',
+              style: const TextStyle(fontSize: 12.5),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildPermissionsCard(
+    HostScreenInfo info,
+    HostSessionController controller,
+  ) {
+    final int readyCount = (info.accessibilityEnabled ? 1 : 0) +
+        (info.overlayEnabled ? 1 : 0) +
+        (info.gallerySyncEnabled ? 1 : 0);
+
+    return CamCard(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+      child: Column(
+        children: <Widget>[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              const Text('系统权限自检', style: CamText.title),
+              Text('$readyCount / 3', style: CamText.mono),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _permRow(
+            icon: Icons.touch_app_outlined,
+            title: '无障碍远程触控与白名单监测',
+            subtitle: '副机遥控原相机与切出黑屏保护',
+            granted: info.accessibilityEnabled,
+            onTap: controller.openAccessibilitySettings,
+          ),
+          const Divider(color: CamColors.line, height: 1),
+          _permRow(
+            icon: Icons.layers_outlined,
+            title: '悬浮构图窗',
+            subtitle: '在原相机上方浮现构图框与口令',
+            granted: info.overlayEnabled,
+            onTap: controller.openOverlaySettings,
+          ),
+          const Divider(color: CamColors.line, height: 1),
+          _permRow(
+            icon: Icons.photo_library_outlined,
+            title: '系统相册同步',
+            subtitle: '原相机拍完自动推送至副机',
+            granted: info.gallerySyncEnabled,
+            onTap: controller.requestGalleryPermission,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _permRow({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required bool granted,
+    required VoidCallback onTap,
+  }) {
+    return SizedBox(
+      height: 58,
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: 20, color: CamColors.text2),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: CamColors.text,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: CamText.micro,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (granted)
+            const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(Icons.check_rounded, size: 14, color: CamColors.green),
+                SizedBox(width: 4),
+                Text(
+                  '已就绪',
+                  style: TextStyle(
+                    color: CamColors.green,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            )
+          else
+            InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: CamColors.amber.withValues(alpha: 0.11),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: CamColors.amber.withValues(alpha: 0.28),
+                  ),
+                ),
+                child: const Text(
+                  '去开启',
+                  style: TextStyle(
+                    color: CamColors.amber,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQualityCard(
+    HostScreenInfo info,
+    HostSessionController controller,
+  ) {
+    return CamCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text('画质档位', style: CamText.title),
+          const SizedBox(height: 12),
+          CamSegmentedControl<StreamQualityPreset>(
+            selected: info.qualityPreset,
+            onChanged: controller.setQualityPreset,
+            items: const <({
+              StreamQualityPreset value,
+              String prefix,
+              String badge,
+            })>[
+              (
+                value: StreamQualityPreset.fast540p,
+                prefix: '极速',
+                badge: '540P',
+              ),
+              (
+                value: StreamQualityPreset.balanced720p,
+                prefix: '高清',
+                badge: '720P',
+              ),
+              (
+                value: StreamQualityPreset.sharp1080p,
+                prefix: '超清',
+                badge: '1080P',
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _iconTile(IconData icon, {required Color color}) {
+    return Container(
+      width: 38,
+      height: 38,
+      decoration: BoxDecoration(
+        color: CamColors.surface3,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: CamColors.edgeStroke),
+      ),
+      child: Icon(icon, size: 19, color: color),
     );
   }
 }

@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/host_screen_info.dart';
 import '../../models/protocol_message.dart';
 import '../../state/viewer_session_controller.dart';
+import '../../theme/cam_tokens.dart';
+import '../widgets/cam_widgets.dart';
 import '../widgets/composition_overlay.dart';
 
 class ViewerMonitorScreen extends ConsumerStatefulWidget {
@@ -19,14 +21,30 @@ class ViewerMonitorScreen extends ConsumerStatefulWidget {
 class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
   Offset? _swipeStartNorm;
   Offset? _swipeLastNorm;
+  Offset? _draftShutterPoint;
+  String? _sentCueName;
+  bool _showDelayPopup = false;
 
-  void _openSyncedGallerySheet() {
+  void _openFilmstripSheet() {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => const _SyncedPhotosReviewSheet(),
+      builder: (_) => const _FilmstripReviewSheet(),
     );
+  }
+
+  void _sendCueWithFeedback(
+    DirectionNudge nudge,
+    ViewerSessionController controller,
+  ) {
+    controller.sendDirectionNudge(nudge);
+    setState(() => _sentCueName = nudge.name);
+    Future<void>.delayed(const Duration(milliseconds: 900), () {
+      if (mounted && _sentCueName == nudge.name) {
+        setState(() => _sentCueName = null);
+      }
+    });
   }
 
   @override
@@ -38,71 +56,142 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
-        child: Column(
+        child: Stack(
           children: <Widget>[
-            _buildTopBar(state, controller),
-            Expanded(
-              child: Center(
-                child: _buildMirroredScreenArea(state, controller),
-              ),
+            Column(
+              children: <Widget>[
+                _buildFloatingHudBar(state, controller),
+                Expanded(
+                  child: Center(
+                    child: _buildMirroredScreenArea(state, controller),
+                  ),
+                ),
+                _buildThreeTierDock(state, controller),
+              ],
             ),
-            _buildNudgeQuickStrip(controller),
-            _buildModeAndTimerToolbar(state, controller),
-            _buildBottomControlDeck(state, controller),
+
+            // Floating Delay Popover matching `.dlpop`
+            if (_showDelayPopup)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => setState(() => _showDelayPopup = false),
+                  child: Stack(
+                    children: <Widget>[
+                      Positioned(
+                        right: 12,
+                        bottom: 146,
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: CamGlass.cardDecoration(
+                            color: const Color(0xF2161A22),
+                            radius: CamRadius.lg,
+                            elevated: true,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(8, 2, 8, 8),
+                                child: Text(
+                                  '防穿帮倒计时（按快门后收起副机）',
+                                  style: CamText.micro,
+                                ),
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <int>[0, 2, 3, 5].map((int sec) {
+                                  final bool sel =
+                                      state.selectedDelaySec == sec;
+                                  return GestureDetector(
+                                    onTap: () {
+                                      controller.setShutterDelay(sec);
+                                      setState(() => _showDelayPopup = false);
+                                    },
+                                    child: Container(
+                                      width: 54,
+                                      height: 44,
+                                      margin: const EdgeInsets.symmetric(
+                                        horizontal: 2,
+                                      ),
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: sel
+                                            ? CamColors.amber
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(11),
+                                      ),
+                                      child: Text(
+                                        '${sec}s',
+                                        style: CamText.monoLg.copyWith(
+                                          fontSize: 15.5,
+                                          color: sel
+                                              ? CamColors.onAmber
+                                              : CamColors.text2,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildTopBar(
+  Widget _buildFloatingHudBar(
     ViewerSessionState state,
     ViewerSessionController controller,
   ) {
     final HostScreenInfo info = state.hostScreenInfo;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
       child: Row(
         children: <Widget>[
-          IconButton(
-            onPressed: () async {
+          CamHudGlass(
+            width: 38,
+            padding: EdgeInsets.zero,
+            onTap: () async {
               final NavigatorState nav = Navigator.of(context);
               await controller.disconnectFromHost();
-              if (mounted) {
-                nav.pop();
-              }
+              if (mounted) nav.pop();
             },
-            icon: const Icon(Icons.close_rounded, color: Colors.white),
-          ),
-          // RTT / FPS / Privacy Shield Telemetry Pill
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: info.isPrivacyPaused
-                  ? const Color(0xFFFF453A).withValues(alpha: 0.25)
-                  : Colors.white10,
-              borderRadius: BorderRadius.circular(16),
-              border: info.isPrivacyPaused
-                  ? Border.all(color: const Color(0xFFFF453A))
-                  : null,
+            child: const Icon(
+              Icons.close_rounded,
+              color: CamColors.text,
+              size: 19,
             ),
+          ),
+          const SizedBox(width: 6),
+          // RTT / FPS / Privacy Pill
+          CamHudGlass(
+            padding: const EdgeInsets.symmetric(horizontal: 11),
+            borderColor: info.isPrivacyPaused
+                ? CamColors.red.withValues(alpha: 0.45)
+                : CamColors.edgeStroke,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: info.isPrivacyPaused
-                        ? const Color(0xFFFF453A)
-                        : state.isConnected
-                            ? const Color(0xFF30D158)
-                            : const Color(0xFFFF453A),
-                  ),
+                CamBreathingDot(
+                  color: info.isPrivacyPaused
+                      ? CamColors.red
+                      : state.isConnected
+                          ? CamColors.green
+                          : CamColors.red,
+                  animate: state.isConnected && !info.isPrivacyPaused,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 7),
                 ValueListenableBuilder<int>(
                   valueListenable: controller.clientService.rttMsNotifier,
                   builder: (_, int rtt, _) {
@@ -111,21 +200,19 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                       builder: (_, int fps, _) {
                         if (info.isPrivacyPaused) {
                           return const Text(
-                            '🔒 隐私暂停',
+                            '隐私暂停',
                             style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
+                              color: CamColors.redSoftText,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
                             ),
                           );
                         }
                         return Text(
                           '${rtt > 0 ? "${rtt}ms" : "直连"} • ${fps}fps',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
+                          style: CamText.mono.copyWith(
+                            color: CamColors.green,
                             fontWeight: FontWeight.w600,
-                            fontFamily: 'monospace',
                           ),
                         );
                       },
@@ -136,44 +223,56 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
             ),
           ),
           const Spacer(),
-          // Stream Quality Preset Button (540P / 720P / 1080P)
-          TextButton(
-            style: TextButton.styleFrom(
-              minimumSize: const Size(52, 32),
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-            ),
-            onPressed: controller.cycleStreamQuality,
+          // Resolution Pill
+          CamHudGlass(
+            onTap: controller.cycleStreamQuality,
             child: Text(
-              info.qualityPreset.label,
-              style: const TextStyle(
-                color: Color(0xFFFFD60A),
-                fontSize: 11.5,
-                fontWeight: FontWeight.w800,
+              '${info.qualityPreset.maxLongSide}P',
+              style: CamText.mono.copyWith(
+                color: CamColors.text,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),
-          IconButton(
-            tooltip: '主机浮窗九宫格',
-            onPressed: controller.toggleGrid,
-            icon: Icon(
+          const SizedBox(width: 6),
+          // Grid Button
+          CamHudGlass(
+            width: 38,
+            padding: EdgeInsets.zero,
+            onTap: controller.toggleGrid,
+            child: Icon(
               Icons.grid_on_rounded,
-              color: state.showGrid ? const Color(0xFFFFD60A) : Colors.white54,
-              size: 20,
+              size: 18,
+              color: state.showGrid ? CamColors.amber : CamColors.text,
             ),
           ),
-          IconButton(
-            tooltip: state.autoSaveOriginals
-                ? '已开启拍完自动保存无损原片'
-                : '点击开启自动保存无损原片',
-            onPressed: controller.toggleAutoSaveOriginals,
-            icon: Icon(
-              state.autoSaveOriginals
-                  ? Icons.cloud_done_rounded
-                  : Icons.save_alt_rounded,
-              color: state.autoSaveOriginals
-                  ? const Color(0xFF30D158)
-                  : Colors.white70,
-              size: 20,
+          const SizedBox(width: 6),
+          // Auto-Save Original Button
+          CamHudGlass(
+            onTap: controller.toggleAutoSaveOriginals,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  state.autoSaveOriginals
+                      ? Icons.cloud_done_rounded
+                      : Icons.save_alt_rounded,
+                  size: 17,
+                  color:
+                      state.autoSaveOriginals ? CamColors.amber : CamColors.text,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  state.autoSaveOriginals ? '自动存' : '手动存',
+                  style: CamText.label.copyWith(
+                    fontSize: 12,
+                    color: state.autoSaveOriginals
+                        ? CamColors.amber
+                        : CamColors.text,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -189,32 +288,51 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
     final bool isDrawing =
         state.interactionMode == ViewerInteractionMode.poseBox ||
             state.interactionMode == ViewerInteractionMode.freehand;
+    final bool isCalibrating =
+        state.interactionMode == ViewerInteractionMode.pinShutter;
+    final Offset activePin = _draftShutterPoint ?? state.shutterPoint;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       child: AspectRatio(
         aspectRatio: info.aspectRatio,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0x26FFFFFF)),
+            boxShadow: const <BoxShadow>[
+              BoxShadow(
+                color: Color(0x8C000000),
+                blurRadius: 40,
+                offset: Offset(0, 14),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               Offset normalize(Offset local) {
                 return Offset(
-                  (local.dx / constraints.maxWidth).clamp(0.0, 1.0),
-                  (local.dy / constraints.maxHeight).clamp(0.0, 1.0),
+                  (local.dx / constraints.maxWidth).clamp(0.01, 0.99),
+                  (local.dy / constraints.maxHeight).clamp(0.01, 0.99),
                 );
               }
 
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTapUp: (TapUpDetails details) {
-                  if (!isDrawing) {
-                    controller.handleScreenTap(normalize(details.localPosition));
+                  final Offset pt = normalize(details.localPosition);
+                  if (isCalibrating) {
+                    setState(() => _draftShutterPoint = pt);
+                  } else if (!isDrawing) {
+                    controller.handleScreenTap(pt);
                   }
                 },
                 onPanStart: (DragStartDetails details) {
                   final Offset pt = normalize(details.localPosition);
-                  if (isDrawing) {
+                  if (isCalibrating) {
+                    setState(() => _draftShutterPoint = pt);
+                  } else if (isDrawing) {
                     controller.startDrawingStroke(pt);
                   } else if (state.interactionMode ==
                       ViewerInteractionMode.remoteTouch) {
@@ -224,7 +342,9 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                 },
                 onPanUpdate: (DragUpdateDetails details) {
                   final Offset pt = normalize(details.localPosition);
-                  if (isDrawing) {
+                  if (isCalibrating) {
+                    setState(() => _draftShutterPoint = pt);
+                  } else if (isDrawing) {
                     controller.updateDrawingStroke(pt);
                   } else if (_swipeStartNorm != null) {
                     _swipeLastNorm = pt;
@@ -250,7 +370,7 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: <Widget>[
-                    // Mirrored Native OEM Camera Screen Stream
+                    // Live Mirrored Screen Feed
                     RepaintBoundary(
                       child: ValueListenableBuilder<Uint8List?>(
                         valueListenable:
@@ -258,26 +378,23 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                         builder: (_, Uint8List? frameBytes, _) {
                           if (frameBytes == null || frameBytes.isEmpty) {
                             return Container(
-                              color: const Color(0xFF141821),
-                              padding: const EdgeInsets.all(20),
+                              color: CamColors.surface1,
+                              padding: const EdgeInsets.all(24),
                               alignment: Alignment.center,
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: <Widget>[
                                   const CircularProgressIndicator(
-                                    color: Color(0xFF30D158),
+                                    color: CamColors.amber,
+                                    strokeWidth: 2.5,
                                   ),
-                                  const SizedBox(height: 14),
+                                  const SizedBox(height: 16),
                                   Text(
                                     info.isCasting
                                         ? '已连接主机，正在同步原相机画面...'
-                                        : '已连接主机！\n请在主机点击「开启投屏并打开系统原相机」',
+                                        : '已连接主机\n请在主机点击「开启投屏并打开系统原相机」',
                                     textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 13,
-                                      height: 1.5,
-                                    ),
+                                    style: CamText.caption,
                                   ),
                                 ],
                               ),
@@ -293,96 +410,184 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                       ),
                     ),
 
-                    // Whitelist Privacy Shield Black-Out Overlay!
-                    if (info.isPrivacyPaused)
-                      Container(
-                        color: const Color(0xF50B0E14),
-                        padding: const EdgeInsets.all(24),
-                        alignment: Alignment.center,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Container(
-                              padding: const EdgeInsets.all(16),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFF453A)
-                                    .withValues(alpha: 0.16),
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(
-                                Icons.privacy_tip_rounded,
-                                color: Color(0xFFFF453A),
-                                size: 42,
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            const Text(
-                              '白名单隐私保护中',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              info.privacyReason.isNotEmpty
-                                  ? info.privacyReason
-                                  : '主机已切出白名单相机应用，画面与远程触控已自动暂停，切回相机后自动恢复。',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Color(0xFF98A0B3),
-                                fontSize: 12.5,
-                                height: 1.5,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            FilledButton.tonalIcon(
-                              onPressed: controller.requestOpenHostCamera,
-                              icon: const Icon(Icons.camera_alt_rounded, size: 18),
-                              label: const Text('提醒主机打开原相机'),
-                            ),
-                          ],
-                        ),
-                      ),
-
-                    // Synchronized Composition Overlay & Shutter Pin
+                    // Synchronized Composition Overlay & Crosshair
                     if (!info.isPrivacyPaused)
                       CompositionOverlay(
                         showGrid: state.showGrid,
                         strokes: state.strokes,
                         tapFeedbackPoint: state.lastTapFeedbackPoint,
-                        pinnedShutterPoint: state.shutterPoint,
-                        showPinnedShutterMarker: state.interactionMode ==
-                            ViewerInteractionMode.pinShutter,
+                        pinnedShutterPoint: activePin,
+                        showPinnedShutterMarker: isCalibrating,
                         countdownRemaining: state.countdownRemaining,
                       ),
 
-                    // Status Toast Banner
+                    // Interactive Calibration Floating Card matching `.calib .box`
+                    if (isCalibrating && !info.isPrivacyPaused)
+                      Positioned(
+                        left: 14,
+                        right: 14,
+                        top: constraints.maxHeight * 0.28,
+                        child: ClipRRect(
+                          borderRadius: CamRadius.lg,
+                          child: BackdropFilter(
+                            filter: CamGlass.hudBlur,
+                            child: Container(
+                              padding: const EdgeInsets.all(15),
+                              decoration: BoxDecoration(
+                                color: CamGlass.hudFill,
+                                borderRadius: CamRadius.lg,
+                                border: Border.all(color: CamColors.edgeStroke),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  const Text(
+                                    '拖动或点击画面，将准星对准主机快门键',
+                                    textAlign: TextAlign.center,
+                                    style: CamText.label,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'X ${(activePin.dx * 100).round()}%   •   Y ${(activePin.dy * 100).round()}%',
+                                    style: CamText.mono.copyWith(
+                                      color: CamColors.amber,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  SizedBox(
+                                    width: double.infinity,
+                                    height: 44,
+                                    child: FilledButton(
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: CamColors.amber,
+                                        foregroundColor: CamColors.onAmber,
+                                        shape: const RoundedRectangleBorder(
+                                          borderRadius: CamRadius.md,
+                                        ),
+                                      ),
+                                      onPressed: () {
+                                        controller.handleScreenTap(activePin);
+                                        setState(
+                                          () => _draftShutterPoint = null,
+                                        );
+                                      },
+                                      child: const Text(
+                                        '标定到这里',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    // Frosted Privacy Shield Black-Out matching `.priv`
+                    if (info.isPrivacyPaused)
+                      ClipRect(
+                        child: BackdropFilter(
+                          filter: CamGlass.privacyBlur,
+                          child: Container(
+                            color: CamGlass.privacyFill,
+                            padding: const EdgeInsets.symmetric(horizontal: 28),
+                            alignment: Alignment.center,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Container(
+                                  width: 88,
+                                  height: 88,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.045),
+                                    borderRadius: BorderRadius.circular(28),
+                                    border: Border.all(
+                                      color: CamColors.edgeHighlight,
+                                    ),
+                                  ),
+                                  child: const Icon(
+                                    Icons.lock_outline_rounded,
+                                    color: CamColors.red,
+                                    size: 38,
+                                  ),
+                                ),
+                                const SizedBox(height: 22),
+                                const Text(
+                                  '白名单隐私保护中',
+                                  style: TextStyle(
+                                    color: CamColors.text,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  info.privacyReason.isNotEmpty
+                                      ? info.privacyReason
+                                      : '主机已离开白名单应用，画面自动黑屏\n回到相机后会立即恢复',
+                                  textAlign: TextAlign.center,
+                                  style: CamText.caption,
+                                ),
+                                const SizedBox(height: 24),
+                                SizedBox(
+                                  height: 48,
+                                  child: FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: CamColors.amber,
+                                      foregroundColor: CamColors.onAmber,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 22,
+                                      ),
+                                      shape: const RoundedRectangleBorder(
+                                        borderRadius: CamRadius.md,
+                                      ),
+                                    ),
+                                    onPressed: controller.requestOpenHostCamera,
+                                    icon: const Icon(
+                                      Icons.camera_alt_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text(
+                                      '提醒主机打开原相机',
+                                      style: CamText.button,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    // Floating Toast Pill
                     if (state.statusBanner != null)
                       Positioned(
                         top: 12,
-                        left: 12,
-                        right: 12,
+                        left: 14,
+                        right: 14,
                         child: Center(
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 7,
+                              horizontal: 15,
+                              vertical: 8,
                             ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.78),
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(color: Colors.white24),
+                            decoration: CamGlass.cardDecoration(
+                              color: const Color(0xF220252F),
+                              radius: const BorderRadius.all(
+                                Radius.circular(20),
+                              ),
+                              elevated: true,
                             ),
                             child: Text(
                               state.statusBanner!,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
+                              style: CamText.label,
                             ),
                           ),
                         ),
@@ -397,490 +602,630 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
     );
   }
 
-  Widget _buildNudgeQuickStrip(ViewerSessionController controller) {
-    return SizedBox(
-      height: 36,
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-        scrollDirection: Axis.horizontal,
-        itemCount: DirectionNudge.values.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 7),
-        itemBuilder: (_, int index) {
-          final DirectionNudge nudge = DirectionNudge.values[index];
-          return ActionChip(
-            backgroundColor: const Color(0xFF1A1F2B),
-            side: const BorderSide(color: Colors.white12),
-            visualDensity: VisualDensity.compact,
-            label: Text(
-              nudge.label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            onPressed: () => controller.sendDirectionNudge(nudge),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildModeAndTimerToolbar(
+  Widget _buildThreeTierDock(
     ViewerSessionState state,
     ViewerSessionController controller,
   ) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      child: Row(
+    final SyncedMediaEntry? latestShot =
+        state.syncedMedia.isNotEmpty ? state.syncedMedia.first : null;
+    final bool hostPrivacyPaused = state.hostScreenInfo.isPrivacyPaused;
+
+    return Container(
+      padding: const EdgeInsets.only(top: 6, bottom: 10),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[Color(0x0007090D), Color(0xEB07090D)],
+          stops: <double>[0.0, 0.28],
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          _toolChip(
-            icon: Icons.touch_app_rounded,
-            label: '全触控原相机',
-            active: state.interactionMode == ViewerInteractionMode.remoteTouch,
-            activeColor: const Color(0xFF64D2FF),
-            onTap: () => controller
-                .setInteractionMode(ViewerInteractionMode.remoteTouch),
-          ),
-          const SizedBox(width: 6),
-          _toolChip(
-            icon: Icons.my_location_rounded,
-            label: '标定快门',
-            active: state.interactionMode == ViewerInteractionMode.pinShutter,
-            activeColor: const Color(0xFFFFD60A),
-            onTap: () => controller
-                .setInteractionMode(ViewerInteractionMode.pinShutter),
-          ),
-          const SizedBox(width: 6),
-          _toolChip(
-            icon: Icons.crop_free_rounded,
-            label: '画站位框',
-            active: state.interactionMode == ViewerInteractionMode.poseBox,
-            activeColor: const Color(0xFF30D158),
-            onTap: () =>
-                controller.setInteractionMode(ViewerInteractionMode.poseBox),
-          ),
-          const SizedBox(width: 6),
-          _toolChip(
-            icon: Icons.gesture_rounded,
-            label: '画箭头',
-            active: state.interactionMode == ViewerInteractionMode.freehand,
-            activeColor: const Color(0xFFFFD60A),
-            onTap: () =>
-                controller.setInteractionMode(ViewerInteractionMode.freehand),
-          ),
-          if (state.strokes.isNotEmpty) ...<Widget>[
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: '撤销上一笔',
-              onPressed: controller.undoLastStroke,
-              icon: const Icon(
-                Icons.undo_rounded,
-                color: Colors.white70,
-                size: 18,
-              ),
-            ),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: '清空构图标记',
-              onPressed: controller.clearAllStrokes,
-              icon: const Icon(
-                Icons.delete_sweep_rounded,
-                color: Color(0xFFFF453A),
-                size: 18,
-              ),
-            ),
-          ],
-          const SizedBox(width: 8),
-          // Pocket-Hide Countdown Selector
-          PopupMenuButton<int>(
-            color: const Color(0xFF1D2331),
-            onSelected: controller.setShutterDelay,
-            itemBuilder: (_) => const <PopupMenuEntry<int>>[
-              PopupMenuItem<int>(
-                value: 0,
-                child: Text('立即拍照 (0s)', style: TextStyle(color: Colors.white)),
-              ),
-              PopupMenuItem<int>(
-                value: 2,
-                child: Text('防穿帮倒计时 2s', style: TextStyle(color: Colors.white)),
-              ),
-              PopupMenuItem<int>(
-                value: 3,
-                child: Text(
-                  '防穿帮倒计时 3s (推荐收手机)',
-                  style: TextStyle(color: Color(0xFFFFD60A)),
-                ),
-              ),
-              PopupMenuItem<int>(
-                value: 5,
-                child: Text('防穿帮倒计时 5s', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: state.selectedDelaySec > 0
-                    ? const Color(0xFFFFD60A).withValues(alpha: 0.2)
-                    : Colors.white10,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: state.selectedDelaySec > 0
-                      ? const Color(0xFFFFD60A)
-                      : Colors.white24,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    Icons.timer_outlined,
-                    size: 14,
-                    color: state.selectedDelaySec > 0
-                        ? const Color(0xFFFFD60A)
-                        : Colors.white70,
+          // Tier 1: Horizontal Frosted Direction Nudge Pills
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              scrollDirection: Axis.horizontal,
+              itemCount: DirectionNudge.values.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 7),
+              itemBuilder: (_, int index) {
+                final DirectionNudge nudge = DirectionNudge.values[index];
+                final bool sent = _sentCueName == nudge.name;
+                return CamHudGlass(
+                  height: 34,
+                  borderRadius: 17,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  fillColor: sent ? CamColors.green : CamGlass.hudFill,
+                  onTap: () => _sendCueWithFeedback(nudge, controller),
+                  child: Text(
+                    nudge.label,
+                    style: CamText.label.copyWith(
+                      fontSize: 12.5,
+                      color: sent ? CamColors.onGreen : CamColors.text,
+                    ),
                   ),
-                  const SizedBox(width: 4),
-                  Text(
-                    state.selectedDelaySec > 0
-                        ? '防穿帮 ${state.selectedDelaySec}s'
-                        : '延时 0s',
-                    style: TextStyle(
-                      color: state.selectedDelaySec > 0
-                          ? const Color(0xFFFFD60A)
-                          : Colors.white70,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+                );
+              },
+            ),
+          ),
+
+          const SizedBox(height: 8),
+
+          // Tier 2: Icon + Label Tool Rail + Delay Trigger
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: SizedBox(
+              height: 50,
+              child: Row(
+                children: <Widget>[
+                  _toolButton(
+                    icon: Icons.touch_app_outlined,
+                    label: '全触控',
+                    active: state.interactionMode ==
+                        ViewerInteractionMode.remoteTouch,
+                    onTap: () {
+                      setState(() => _draftShutterPoint = null);
+                      controller.setInteractionMode(
+                        ViewerInteractionMode.remoteTouch,
+                      );
+                    },
+                  ),
+                  _toolButton(
+                    icon: Icons.my_location_rounded,
+                    label: '标定快门',
+                    active: state.interactionMode ==
+                        ViewerInteractionMode.pinShutter,
+                    onTap: () {
+                      setState(() => _draftShutterPoint = state.shutterPoint);
+                      controller.setInteractionMode(
+                        ViewerInteractionMode.pinShutter,
+                      );
+                    },
+                  ),
+                  _toolButton(
+                    icon: Icons.crop_free_rounded,
+                    label: '画站位框',
+                    active:
+                        state.interactionMode == ViewerInteractionMode.poseBox,
+                    onTap: () => controller
+                        .setInteractionMode(ViewerInteractionMode.poseBox),
+                  ),
+                  _toolButton(
+                    icon: Icons.gesture_rounded,
+                    label: '画箭头',
+                    active:
+                        state.interactionMode == ViewerInteractionMode.freehand,
+                    onTap: () => controller
+                        .setInteractionMode(ViewerInteractionMode.freehand),
+                  ),
+                  if (state.strokes.isNotEmpty) ...<Widget>[
+                    _miniIconButton(
+                      icon: Icons.undo_rounded,
+                      onTap: controller.undoLastStroke,
+                    ),
+                    _miniIconButton(
+                      icon: Icons.delete_outline_rounded,
+                      onTap: controller.clearAllStrokes,
+                    ),
+                  ],
+                  Container(
+                    width: 1,
+                    height: 26,
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    color: CamColors.line,
+                  ),
+                  InkWell(
+                    onTap: () =>
+                        setState(() => _showDelayPopup = !_showDelayPopup),
+                    borderRadius: BorderRadius.circular(11),
+                    child: SizedBox(
+                      width: 54,
+                      height: 50,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            '${state.selectedDelaySec}s',
+                            style: CamText.monoLg.copyWith(
+                              fontSize: 16,
+                              color: state.selectedDelaySec > 0
+                                  ? CamColors.amber
+                                  : CamColors.text,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          const Text(
+                            '防穿帮',
+                            style: TextStyle(
+                              color: CamColors.text2,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
           ),
+
+          const SizedBox(height: 4),
+
+          // Tier 3: Stacked Photo Tray + Brushed-Metal Mechanical Shutter + Wake Camera
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                // Stacked Photo Tray
+                GestureDetector(
+                  onTap: _openFilmstripSheet,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: <Widget>[
+                      // Subtle stacked rear card
+                      Transform.translate(
+                        offset: const Offset(4, -3),
+                        child: Container(
+                          width: 54,
+                          height: 54,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF2B303A),
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(
+                              color: const Color(0xFF525968),
+                              width: 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Container(
+                        width: 54,
+                        height: 54,
+                        decoration: BoxDecoration(
+                          color: CamColors.surface2,
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.75),
+                            width: 1.5,
+                          ),
+                          image: latestShot?.thumbnailBytes != null
+                              ? DecorationImage(
+                                  image:
+                                      MemoryImage(latestShot!.thumbnailBytes!),
+                                  fit: BoxFit.cover,
+                                )
+                              : null,
+                        ),
+                        child: latestShot?.thumbnailBytes == null
+                            ? const Icon(
+                                Icons.photo_outlined,
+                                color: CamColors.text2,
+                              )
+                            : null,
+                      ),
+                      if (state.syncedMedia.isNotEmpty)
+                        Positioned(
+                          right: -9,
+                          top: -9,
+                          child: Container(
+                            constraints: const BoxConstraints(minWidth: 22),
+                            height: 22,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: CamColors.green,
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(
+                                color: CamColors.bg,
+                                width: 2.2,
+                              ),
+                            ),
+                            child: Text(
+                              '${state.syncedMedia.length}',
+                              style: const TextStyle(
+                                color: CamColors.onGreen,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+
+                // Brushed-Metal Machined Mechanical Shutter
+                CamMechanicalShutterButton(
+                  enabled: !hostPrivacyPaused,
+                  delaySec: state.selectedDelaySec,
+                  countdownRemaining: state.countdownRemaining,
+                  onTap: controller.triggerPinnedShutter,
+                ),
+
+                // Wake Host OEM Camera Button
+                GestureDetector(
+                  onTap: controller.requestOpenHostCamera,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Container(
+                        width: 46,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: hostPrivacyPaused
+                              ? CamColors.amber
+                              : CamColors.surface3,
+                          border: Border.all(color: CamColors.edgeStroke),
+                        ),
+                        child: Icon(
+                          Icons.camera_alt_outlined,
+                          size: 20,
+                          color: hostPrivacyPaused
+                              ? CamColors.onAmber
+                              : CamColors.text,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      const Text(
+                        '唤起原相机',
+                        style: TextStyle(
+                          color: CamColors.text2,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _toolChip({
+  Widget _toolButton({
     required IconData icon,
     required String label,
     required bool active,
-    required Color activeColor,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(11),
+        child: Container(
+          height: 48,
+          decoration: BoxDecoration(
+            color: active
+                ? CamColors.amber.withValues(alpha: 0.11)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(
+                icon,
+                size: 19,
+                color: active ? CamColors.amber : CamColors.text2,
+              ),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: active ? CamColors.amber : CamColors.text2,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _miniIconButton({
+    required IconData icon,
     required VoidCallback onTap,
   }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-        decoration: BoxDecoration(
-          color: active ? activeColor : Colors.white10,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(icon, size: 14, color: active ? Colors.black : Colors.white70),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                color: active ? Colors.black : Colors.white70,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildBottomControlDeck(
-    ViewerSessionState state,
-    ViewerSessionController controller,
-  ) {
-    final SyncedMediaEntry? latestShot =
-        state.syncedMedia.isNotEmpty ? state.syncedMedia.first : null;
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(20, 6, 20, 12),
-      color: Colors.black,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: <Widget>[
-          // Synced OEM Photo Tray
-          InkWell(
-            onTap: _openSyncedGallerySheet,
-            borderRadius: BorderRadius.circular(12),
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: <Widget>[
-                Container(
-                  width: 50,
-                  height: 50,
-                  decoration: BoxDecoration(
-                    color: Colors.white12,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white24),
-                    image: latestShot?.thumbnailBytes != null
-                        ? DecorationImage(
-                            image: MemoryImage(latestShot!.thumbnailBytes!),
-                            fit: BoxFit.cover,
-                          )
-                        : null,
-                  ),
-                  child: latestShot?.thumbnailBytes == null
-                      ? const Icon(
-                          Icons.photo_library_outlined,
-                          color: Colors.white70,
-                        )
-                      : null,
-                ),
-                if (state.syncedMedia.isNotEmpty)
-                  Positioned(
-                    right: -6,
-                    top: -6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF30D158),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        '${state.syncedMedia.length}',
-                        style: const TextStyle(
-                          color: Colors.black,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-
-          // Pinned Remote OEM Shutter Button
-          GestureDetector(
-            onTap: controller.triggerPinnedShutter,
-            child: Container(
-              width: 72,
-              height: 72,
-              padding: const EdgeInsets.all(5),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: state.selectedDelaySec > 0
-                      ? const Color(0xFFFFD60A)
-                      : Colors.white,
-                  width: 3.5,
-                ),
-              ),
-              child: Container(
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
-                child: state.selectedDelaySec > 0
-                    ? Text(
-                        '${state.selectedDelaySec}s',
-                        style: const TextStyle(
-                          color: Colors.black,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 16,
-                        ),
-                      )
-                    : null,
-              ),
-            ),
-          ),
-
-          // One-tap Launch OEM Camera on Host
-          IconButton.filledTonal(
-            tooltip: '唤起主机系统原相机',
-            style: IconButton.styleFrom(
-              backgroundColor: Colors.white12,
-              fixedSize: const Size(50, 50),
-            ),
-            onPressed: controller.requestOpenHostCamera,
-            icon: const Icon(
-              Icons.camera_alt_rounded,
-              color: Colors.white,
-            ),
-          ),
-        ],
+      borderRadius: BorderRadius.circular(10),
+      child: SizedBox(
+        width: 34,
+        height: 48,
+        child: Icon(icon, size: 18, color: CamColors.text2),
       ),
     );
   }
 }
 
-class _SyncedPhotosReviewSheet extends ConsumerWidget {
-  const _SyncedPhotosReviewSheet();
+/// Filmstrip Photo Review Sheet matching `#sh-film` from the Claude prototype.
+class _FilmstripReviewSheet extends ConsumerStatefulWidget {
+  const _FilmstripReviewSheet();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_FilmstripReviewSheet> createState() =>
+      _FilmstripReviewSheetState();
+}
+
+class _FilmstripReviewSheetState extends ConsumerState<_FilmstripReviewSheet> {
+  int _selectedIndex = 0;
+  final TransformationController _zoomCtrl = TransformationController();
+  double _zoomLevel = 1.0;
+
+  @override
+  void dispose() {
+    _zoomCtrl.dispose();
+    super.dispose();
+  }
+
+  void _cycleZoom() {
+    final double next = _zoomLevel > 1.2 ? 1.0 : 2.5;
+    setState(() => _zoomLevel = next);
+    _zoomCtrl.value = Matrix4.diagonal3Values(next, next, 1.0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final ViewerSessionState state = ref.watch(viewerSessionProvider);
     final ViewerSessionController controller =
         ref.read(viewerSessionProvider.notifier);
 
+    final List<SyncedMediaEntry> media = state.syncedMedia;
+    final int safeIdx =
+        media.isEmpty ? 0 : _selectedIndex.clamp(0, media.length - 1);
+    final SyncedMediaEntry? current = media.isEmpty ? null : media[safeIdx];
+
     return Container(
-      height: MediaQuery.of(context).size.height * 0.78,
+      height: MediaQuery.of(context).size.height * 0.88,
       decoration: const BoxDecoration(
-        color: Color(0xFF141821),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        color: CamColors.sheet,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border(top: BorderSide(color: CamColors.edgeHighlight)),
       ),
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 22),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Center(
-            child: Container(
-              width: 42,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
+          const CamSheetHandle(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Row(
+                    children: <Widget>[
+                      const Text(
+                        '同步成片',
+                        style: TextStyle(
+                          color: CamColors.text,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        media.isEmpty ? '0' : '${safeIdx + 1}/${media.length}',
+                        style: CamText.mono,
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded, color: CamColors.text2),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 14),
-          Row(
-            children: <Widget>[
-              Text(
-                '原相机成片同步 (${state.syncedMedia.length})',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const Spacer(),
-              FilterChip(
-                selected: state.autoSaveOriginals,
-                selectedColor: const Color(0xFF30D158).withValues(alpha: 0.25),
-                checkmarkColor: const Color(0xFF30D158),
-                label: const Text(
-                  '自动存原片',
-                  style: TextStyle(color: Colors.white, fontSize: 12),
-                ),
-                onSelected: (_) => controller.toggleAutoSaveOriginals(),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
+
+          // Main Zoomable Photo Stage
           Expanded(
-            child: state.syncedMedia.isEmpty
+            child: current == null
                 ? const Center(
-                    child: Text(
-                      '主机原相机每拍完一张照片，高清预览图会自动传回此处，\n可双指放大检查表情并一键拉取无损原片存入本机相册。',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white54,
-                        fontSize: 13,
-                        height: 1.5,
+                    child: Padding(
+                      padding: EdgeInsets.all(28),
+                      child: Text(
+                        '主机原相机每拍完一张照片，高清预览图会自动传回此处，\n可双指放大检查表情并一键保存无损原片到本机相册。',
+                        textAlign: TextAlign.center,
+                        style: CamText.caption,
                       ),
                     ),
                   )
-                : ListView.separated(
-                    itemCount: state.syncedMedia.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 14),
-                    itemBuilder: (_, int index) {
-                      final SyncedMediaEntry entry = state.syncedMedia[index];
-                      final double sizeMb =
-                          entry.item.fileSizeBytes / (1024 * 1024);
-
-                      return Container(
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1D2331),
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            if (entry.thumbnailBytes != null &&
-                                entry.thumbnailBytes!.isNotEmpty)
-                              SizedBox(
-                                height: 250,
-                                child: InteractiveViewer(
-                                  maxScale: 4.0,
-                                  child: Image.memory(
-                                    entry.thumbnailBytes!,
-                                    fit: BoxFit.contain,
-                                  ),
-                                ),
-                              ),
-                            Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: Text(
-                                      '${entry.item.width}×${entry.item.height} 原片 • ${sizeMb.toStringAsFixed(1)} MB\n(双指可放大预览图检查表情细节)',
-                                      style: const TextStyle(
-                                        color: Colors.white70,
-                                        fontSize: 12,
-                                        height: 1.4,
-                                      ),
-                                    ),
-                                  ),
-                                  FilledButton.icon(
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: entry.isSavedToGallery
-                                          ? Colors.white12
-                                          : const Color(0xFF30D158),
-                                      foregroundColor: entry.isSavedToGallery
-                                          ? Colors.white70
-                                          : Colors.black,
-                                    ),
-                                    onPressed: entry.isSavingOriginal ||
-                                            entry.isSavedToGallery
-                                        ? null
-                                        : () => controller
-                                            .saveOriginalToViewerGallery(
-                                              entry.item.id,
-                                            ),
-                                    icon: entry.isSavingOriginal
-                                        ? const SizedBox(
-                                            width: 14,
-                                            height: 14,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          )
-                                        : Icon(
-                                            entry.isSavedToGallery
-                                                ? Icons.check_rounded
-                                                : Icons.download_rounded,
-                                            size: 17,
-                                          ),
-                                    label: Text(
-                                      entry.isSavedToGallery
-                                          ? '已存相册'
-                                          : entry.isSavingOriginal
-                                              ? '拉取中...'
-                                              : '保存原片',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                : Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 16),
+                    decoration: BoxDecoration(
+                      color: CamColors.bg,
+                      borderRadius: CamRadius.lg,
+                      border: Border.all(color: CamColors.edgeStroke),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        if (current.thumbnailBytes != null &&
+                            current.thumbnailBytes!.isNotEmpty)
+                          GestureDetector(
+                            onDoubleTap: _cycleZoom,
+                            child: InteractiveViewer(
+                              transformationController: _zoomCtrl,
+                              minScale: 1.0,
+                              maxScale: 4.0,
+                              onInteractionEnd: (_) {
+                                setState(
+                                  () => _zoomLevel =
+                                      _zoomCtrl.value.getMaxScaleOnAxis(),
+                                );
+                              },
+                              child: Image.memory(
+                                current.thumbnailBytes!,
+                                fit: BoxFit.contain,
                               ),
                             ),
-                          ],
+                          ),
+                        Positioned(
+                          right: 12,
+                          bottom: 12,
+                          child: CamHudGlass(
+                            height: 36,
+                            onTap: _cycleZoom,
+                            child: Text(
+                              '${_zoomLevel.toStringAsFixed(1)}×',
+                              style: CamText.mono.copyWith(
+                                color: CamColors.amber,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                         ),
-                      );
-                    },
+                      ],
+                    ),
                   ),
           ),
+
+          if (current != null) ...<Widget>[
+            // Metadata Row
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Text(
+                    '${current.item.width} × ${current.item.height}',
+                    style: CamText.mono,
+                  ),
+                  Text(
+                    '${(current.item.fileSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB  JPEG',
+                    style: CamText.mono,
+                  ),
+                ],
+              ),
+            ),
+
+            // Horizontal Filmstrip
+            SizedBox(
+              height: 82,
+              child: ListView.separated(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                scrollDirection: Axis.horizontal,
+                itemCount: media.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 9),
+                itemBuilder: (_, int idx) {
+                  final SyncedMediaEntry item = media[idx];
+                  final bool selected = idx == safeIdx;
+                  return GestureDetector(
+                    onTap: () {
+                      setState(() {
+                        _selectedIndex = idx;
+                        _zoomLevel = 1.0;
+                        _zoomCtrl.value = Matrix4.identity();
+                      });
+                    },
+                    child: Opacity(
+                      opacity: selected ? 1.0 : 0.55,
+                      child: Container(
+                        width: 48,
+                        height: 64,
+                        decoration: BoxDecoration(
+                          color: CamColors.surface2,
+                          borderRadius: BorderRadius.circular(9),
+                          border: selected
+                              ? Border.all(color: CamColors.amber, width: 2)
+                              : Border.all(color: CamColors.edgeStroke),
+                          image: item.thumbnailBytes != null
+                              ? DecorationImage(
+                                  image: MemoryImage(item.thumbnailBytes!),
+                                  fit: BoxFit.cover,
+                                )
+                              : null,
+                        ),
+                        child: item.isSavedToGallery
+                            ? Align(
+                                alignment: Alignment.bottomRight,
+                                child: Container(
+                                  width: 16,
+                                  height: 16,
+                                  margin: const EdgeInsets.all(3),
+                                  decoration: const BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: CamColors.green,
+                                  ),
+                                  child: const Icon(
+                                    Icons.check_rounded,
+                                    size: 11,
+                                    color: CamColors.onGreen,
+                                  ),
+                                ),
+                              )
+                            : null,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+
+            // Primary Save Lossless Original CTA
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 26),
+              child: SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: current.isSavedToGallery
+                        ? CamColors.surface3
+                        : CamColors.amber,
+                    foregroundColor: current.isSavedToGallery
+                        ? CamColors.green
+                        : CamColors.onAmber,
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: CamRadius.md,
+                    ),
+                  ),
+                  onPressed:
+                      current.isSavingOriginal || current.isSavedToGallery
+                          ? null
+                          : () => controller.saveOriginalToViewerGallery(
+                                current.item.id,
+                              ),
+                  icon: current.isSavingOriginal
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: CamColors.onAmber,
+                          ),
+                        )
+                      : Icon(
+                          current.isSavedToGallery
+                              ? Icons.check_rounded
+                              : Icons.download_rounded,
+                          size: 19,
+                        ),
+                  label: Text(
+                    current.isSavedToGallery
+                        ? '已保存无损原片至本机相册'
+                        : current.isSavingOriginal
+                            ? '正在拉取无损原片...'
+                            : '保存无损原片至相册',
+                    style: CamText.button,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
