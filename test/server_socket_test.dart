@@ -7,6 +7,7 @@ import 'package:camlink/models/host_screen_info.dart';
 import 'package:camlink/models/pairing_payload.dart';
 import 'package:camlink/models/protocol_message.dart';
 import 'package:camlink/services/host_local_server.dart';
+import 'package:camlink/services/mdns_discovery_service.dart';
 import 'package:camlink/services/viewer_client_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -369,6 +370,45 @@ void main() {
           ),
         ),
       );
+    });
+  });
+
+  group('MdnsDiscoveryService Self-Exclusion & Deduplication', () {
+    test('filters out the device itself when all resolved IPs belong to selfIps', () {
+      final PairingPayload? result =
+          MdnsDiscoveryService.buildNormalizedPayload(
+        rawServiceName: 'CamLink-Xiaomi 25098PN5AC (2)',
+        port: 8765,
+        attributes: const <String, String>{
+          'name': 'Xiaomi 25098PN5AC',
+          'ips': '192.168.1.13',
+          'tok': 'abc12345',
+        },
+        hostAddresses: const <String>['192.168.1.13'],
+        selfIps: const <String>{'192.168.1.13'},
+      );
+
+      expect(result, isNull);
+    });
+
+    test('keeps remote peer hosts and strips IPv6 literals cleanly', () {
+      final PairingPayload? result =
+          MdnsDiscoveryService.buildNormalizedPayload(
+        rawServiceName: 'CamLink-Xiaomi 25098PN5AC (1)',
+        port: 8765,
+        attributes: const <String, String>{
+          'name': 'Xiaomi 25098PN5AC',
+          'ips': '192.168.1.13',
+          'tok': 'abc12345',
+        },
+        hostAddresses: const <String>['fe80::1', '192.168.1.13'],
+        selfIps: const <String>{'192.168.1.88'},
+      );
+
+      expect(result, isNotNull);
+      expect(result!.hostName, equals('Xiaomi 25098PN5AC'));
+      expect(result.ips, equals(<String>['192.168.1.13']));
+      expect(result.primaryIp, equals('192.168.1.13'));
     });
   });
 }
