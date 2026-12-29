@@ -533,20 +533,55 @@ class MainActivity : FlutterActivity() {
         var replied = false
 
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                super.onAvailable(network)
-                connectivityManager.bindProcessToNetwork(network)
-                if (!replied) {
+            private var boundNetwork: Network? = null
+
+            private fun completeWithNetwork(network: Network, linkProps: android.net.LinkProperties?) {
+                if (replied) return
+                val gwIp = extractGatewayIpv4(linkProps ?: connectivityManager.getLinkProperties(network))
+                if (gwIp != null) {
                     replied = true
                     mainHandler.post {
                         result.success(
                             mapOf(
                                 "joined" to true,
                                 "copiedPassword" to false,
+                                "gatewayIp" to gwIp,
+                                "message" to "已成功接入直连热点 $ssid (网关 $gwIp)"
+                            )
+                        )
+                    }
+                }
+            }
+
+            override fun onAvailable(network: Network) {
+                super.onAvailable(network)
+                boundNetwork = network
+                connectivityManager.bindProcessToNetwork(network)
+                completeWithNetwork(network, null)
+                // Fallback after 600ms if LinkProperties callback didn't report a gateway yet
+                mainHandler.postDelayed({
+                    if (!replied) {
+                        replied = true
+                        val gwIp = extractGatewayIpv4(connectivityManager.getLinkProperties(network))
+                        result.success(
+                            mapOf(
+                                "joined" to true,
+                                "copiedPassword" to false,
+                                "gatewayIp" to (gwIp ?: ""),
                                 "message" to "已成功接入直连热点 $ssid"
                             )
                         )
                     }
+                }, 600L)
+            }
+
+            override fun onLinkPropertiesChanged(
+                network: Network,
+                linkProperties: android.net.LinkProperties
+            ) {
+                super.onLinkPropertiesChanged(network, linkProperties)
+                if (boundNetwork == network) {
+                    completeWithNetwork(network, linkProperties)
                 }
             }
 
@@ -560,6 +595,7 @@ class MainActivity : FlutterActivity() {
                             mapOf(
                                 "joined" to false,
                                 "copiedPassword" to true,
+                                "gatewayIp" to "",
                                 "message" to "未完成自动连接，密码已复制，也可在系统 Wi-Fi 中手动连入 \"$ssid\""
                             )
                         )
@@ -575,6 +611,25 @@ class MainActivity : FlutterActivity() {
 
         activeNetworkCallback = callback
         connectivityManager.requestNetwork(networkRequest, callback, 15000)
+    }
+
+    private fun extractGatewayIpv4(linkProperties: android.net.LinkProperties?): String? {
+        if (linkProperties == null) return null
+        // Android 11+ (API 30+): exact DHCP server IPv4 of the Host's LocalOnlyHotspot!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val dhcpAddr = linkProperties.dhcpServerAddress
+            if (dhcpAddr is java.net.Inet4Address && !dhcpAddr.isLoopbackAddress) {
+                return dhcpAddr.hostAddress
+            }
+        }
+        // Fallback: check route gateways
+        for (route in linkProperties.routes) {
+            val gw = route.gateway
+            if (gw is java.net.Inet4Address && !gw.isAnyLocalAddress && !gw.isLoopbackAddress) {
+                return gw.hostAddress
+            }
+        }
+        return null
     }
 
     private fun unbindNetworkInternal() {

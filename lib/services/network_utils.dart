@@ -51,6 +51,29 @@ class NetworkUtils {
     }
   }
 
+  /// Detects active VPN/proxy virtual tunnel interfaces (`tun0`, `utun`, `wg0`,
+  /// `ppp0`, `ipsec`) that frequently intercept private LAN `192.168.x.x` traffic.
+  static Future<bool> hasActiveVpnInterface() async {
+    try {
+      final List<NetworkInterface> interfaces = await NetworkInterface.list(
+        includeLoopback: false,
+      );
+      for (final NetworkInterface iface in interfaces) {
+        final String name = iface.name.toLowerCase();
+        if (name.startsWith('tun') ||
+            name.startsWith('utun') ||
+            name.startsWith('ppp') ||
+            name.startsWith('wg') ||
+            name.startsWith('ipsec')) {
+          return true;
+        }
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static int _scoreInterface(String ifaceName, String ip) {
     int score = 10;
     // iOS Personal Hotspot bridge interface (e.g., bridge100 -> 172.20.10.1)

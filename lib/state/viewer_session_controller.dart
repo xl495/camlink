@@ -218,16 +218,31 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
           : ViewerConnectionPhase.probingHost,
     );
 
+    PairingPayload effectivePayload = payload;
+
     if (payload.hasHotspotCredentials && !skipHotspotJoin) {
       final HotspotJoinResult joinRes = await _hotspot.joinHotspot(
         ssid: payload.hotspotSsid!,
         password: payload.hotspotPassword ?? '',
       );
       if (joinRes.joined) {
-        await Future<void>.delayed(const Duration(milliseconds: 900));
+        if (joinRes.gatewayIp != null &&
+            joinRes.gatewayIp!.isNotEmpty &&
+            !payload.ips.contains(joinRes.gatewayIp)) {
+          effectivePayload = PairingPayload(
+            hostName: payload.hostName,
+            platform: payload.platform,
+            ips: <String>[joinRes.gatewayIp!, ...payload.ips],
+            port: payload.port,
+            token: payload.token,
+            hotspotSsid: payload.hotspotSsid,
+            hotspotPassword: payload.hotspotPassword,
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 600));
       } else if (joinRes.copiedPasswordFallback) {
         try {
-          final String ip = await clientService.connect(payload);
+          final String ip = await clientService.connect(effectivePayload);
           state = state.copyWith(
             phase: ViewerConnectionPhase.connected,
             connectedIp: ip,
@@ -245,7 +260,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     }
 
     try {
-      final String reachableIp = await clientService.connect(payload);
+      final String reachableIp = await clientService.connect(effectivePayload);
       state = state.copyWith(
         phase: ViewerConnectionPhase.connected,
         connectedIp: reachableIp,

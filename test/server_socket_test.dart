@@ -349,5 +349,26 @@ void main() {
         client.close();
       }
     });
+
+    test('reports smart AP-isolation diagnostic message when all candidate IPs fail', () async {
+      const PairingPayload unreachable = PairingPayload(
+        hostName: 'Offline Host',
+        platform: 'Android',
+        ips: <String>['127.0.0.1'],
+        port: 1, // Unused port
+        token: 'tok',
+      );
+
+      await expectLater(
+        () => viewer.connect(unreachable),
+        throwsA(
+          isA<SocketException>().having(
+            (SocketException e) => e.message,
+            'message',
+            contains('AP 设备隔离'),
+          ),
+        ),
+      );
+    });
   });
 }

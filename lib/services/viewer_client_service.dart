@@ -10,6 +10,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/pairing_payload.dart';
 import '../models/protocol_message.dart';
+import 'network_utils.dart';
 
 enum ViewerConnectionPhase {
   disconnected,
@@ -74,9 +75,17 @@ class ViewerClientService {
 
     if (reachableIp == null) {
       _phaseController.add(ViewerConnectionPhase.error);
-      throw SocketException(
-        '无法连接到拍摄端 (${candidates.join(", ")}:${payload.port})，请确认两台手机已连入同一热点或 Wi-Fi',
+      final bool vpnActive = await NetworkUtils.hasActiveVpnInterface();
+      final StringBuffer reason = StringBuffer(
+        '无法连接到拍摄端 (${candidates.join(", ")}:${payload.port})。\n',
       );
+      if (vpnActive) {
+        reason.write('⚠️ 检测到本机正在运行 VPN/代理软件，可能会拦截局域网直连，请先暂时关闭代理后重试。\n');
+      }
+      reason.write(
+        '💡 若两台手机在酒店/公司/商场等公共 Wi-Fi 下，路由器可能开启了「AP 设备隔离」禁止互访，请改用主机「一键开启免流量本地热点」扫码直连。',
+      );
+      throw SocketException(reason.toString());
     }
 
     _activeHostIp = reachableIp;

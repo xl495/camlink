@@ -30,6 +30,7 @@ class HostSessionState {
     this.hotspotPassword,
     this.isProgrammaticHotspotActive = false,
     this.cleanWebcamMode = false,
+    this.hasActiveVpn = false,
     this.lastCapturedThumb,
     this.statusMessage,
     this.errorMessage,
@@ -63,6 +64,7 @@ class HostSessionState {
   final String? hotspotPassword;
   final bool isProgrammaticHotspotActive;
   final bool cleanWebcamMode;
+  final bool hasActiveVpn;
   final Uint8List? lastCapturedThumb;
   final String? statusMessage;
   final String? errorMessage;
@@ -102,6 +104,7 @@ class HostSessionState {
     bool clearHotspot = false,
     bool? isProgrammaticHotspotActive,
     bool? cleanWebcamMode,
+    bool? hasActiveVpn,
     Uint8List? lastCapturedThumb,
     String? statusMessage,
     bool clearStatus = false,
@@ -124,6 +127,7 @@ class HostSessionState {
       isProgrammaticHotspotActive:
           isProgrammaticHotspotActive ?? this.isProgrammaticHotspotActive,
       cleanWebcamMode: cleanWebcamMode ?? this.cleanWebcamMode,
+      hasActiveVpn: hasActiveVpn ?? this.hasActiveVpn,
       lastCapturedThumb: lastCapturedThumb ?? this.lastCapturedThumb,
       statusMessage: clearStatus ? null : (statusMessage ?? this.statusMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
@@ -189,6 +193,7 @@ class HostSessionController extends Notifier<HostSessionState> {
         hostName: hostLabel,
       );
       final List<String> ips = await NetworkUtils.listLocalIpv4Addresses();
+      final bool vpnActive = await NetworkUtils.hasActiveVpnInterface();
 
       _wsControlSub = _server.incomingMessages.listen(_handleViewerCommand);
       _viewerCountSub = _server.clientCountStream.listen((int count) {
@@ -211,6 +216,7 @@ class HostSessionController extends Notifier<HostSessionState> {
       state = state.copyWith(
         isInitializing: false,
         localIps: ips,
+        hasActiveVpn: vpnActive,
         serverPort: boundPort,
         sessionToken: token,
         installedApps: apps,
@@ -243,10 +249,12 @@ class HostSessionController extends Notifier<HostSessionState> {
     final HostNativePermissions perms =
         await _castBridge.getPermissionsStatus();
     final List<String> ips = await NetworkUtils.listLocalIpv4Addresses();
+    final bool vpnActive = await NetworkUtils.hasActiveVpnInterface();
     if (_disposed) return;
 
     state = state.copyWith(
       localIps: ips,
+      hasActiveVpn: vpnActive,
       screenInfo: state.screenInfo.copyWith(
         isCasting: perms.isCasting,
         accessibilityEnabled: perms.accessibilityEnabled,
@@ -384,14 +392,40 @@ class HostSessionController extends Notifier<HostSessionState> {
 
   Future<void> enableAndroidLocalHotspot() async {
     try {
+      final Set<String> beforeIps =
+          (await NetworkUtils.listLocalIpv4Addresses()).toSet();
       final LocalHotspotInfo info = await _hotspot.startLocalOnlyHotspot();
-      await Future<void>.delayed(const Duration(milliseconds: 700));
-      final List<String> ips = await NetworkUtils.listLocalIpv4Addresses();
+
+      // Android 11+ LocalOnlyHotspot assigns a randomized private subnet
+      // (e.g. 192.168.187.1) asynchronously; poll up to 2.5s until the new
+      // SoftAP IPv4 address appears and place it first in the QR code!
+      List<String> latestIps = const <String>[];
+      String? newHotspotIp;
+      for (int attempt = 0; attempt < 10; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        latestIps = await NetworkUtils.listLocalIpv4Addresses();
+        for (final String ip in latestIps) {
+          if (!beforeIps.contains(ip)) {
+            newHotspotIp = ip;
+            break;
+          }
+        }
+        if (newHotspotIp != null) {
+          break;
+        }
+      }
+
+      final List<String> orderedIps = <String>[
+        ?newHotspotIp,
+        ...latestIps.where((String ip) => ip != newHotspotIp),
+        if (latestIps.isEmpty && newHotspotIp == null) '192.168.43.1',
+      ];
+
       state = state.copyWith(
         hotspotSsid: info.ssid,
         hotspotPassword: info.password,
         isProgrammaticHotspotActive: true,
-        localIps: ips.isNotEmpty ? ips : <String>['192.168.43.1'],
+        localIps: orderedIps,
         clearError: true,
       );
       await _mdns.startBroadcast(state.pairingPayload);

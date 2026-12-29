@@ -18,11 +18,13 @@ class HotspotJoinResult {
     required this.joined,
     required this.copiedPasswordFallback,
     required this.message,
+    this.gatewayIp,
   });
 
   final bool joined;
   final bool copiedPasswordFallback;
   final String message;
+  final String? gatewayIp;
 }
 
 /// Cross-platform bridge to `com.camlink/hotspot` implemented natively in
@@ -96,12 +98,14 @@ class HotspotBridge {
       );
       final bool joined = (res?['joined'] as bool?) ?? false;
       final bool copied = (res?['copiedPassword'] as bool?) ?? false;
+      final String rawGw = (res?['gatewayIp']?.toString() ?? '').trim();
       final String msg = (res?['message']?.toString()) ??
           (joined ? '已连入热点 $ssid' : '无法自动连入热点');
       return HotspotJoinResult(
         joined: joined,
         copiedPasswordFallback: copied,
         message: msg,
+        gatewayIp: rawGw.isEmpty ? null : rawGw,
       );
     } on PlatformException catch (e) {
       await Clipboard.setData(ClipboardData(text: password));

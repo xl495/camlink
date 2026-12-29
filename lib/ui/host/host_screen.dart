@@ -114,6 +114,39 @@ class _HostScreenState extends ConsumerState<HostScreen>
           : ListView(
               padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
               children: <Widget>[
+                if (state.hasActiveVpn) ...<Widget>[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFD60A).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: const Color(0xFFFFD60A).withValues(alpha: 0.6),
+                      ),
+                    ),
+                    child: const Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.vpn_key_off_rounded,
+                          color: Color(0xFFFFD60A),
+                          size: 20,
+                        ),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            '检测到本机正在运行 VPN/代理软件，同 Wi-Fi 直连若受阻请暂时关闭代理，或开启「免流量本地热点」直连。',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _buildHeroCastCard(state, info, controller),
                 const SizedBox(height: 16),
                 _buildWhitelistPrivacyCard(state, info, controller),
