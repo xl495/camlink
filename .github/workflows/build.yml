@@ -1,24 +1,16 @@
-name: Build CamLink (Android & iOS)
+name: Build & Release CamLink (Android)
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-      - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
+permissions:
+  contents: write
 
-  build-android:
-    needs: test
+jobs:
+  test-and-build-android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,28 +22,36 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
       - run: flutter build apk --release --split-per-abi
+      - name: Prepare named Release APKs
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/camlink-arm64-v8a-release.apk
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/camlink-armeabi-v7a-release.apk
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk dist/camlink-x86_64-release.apk
       - uses: actions/upload-artifact@v4
         with:
           name: camlink-android-apks
-          path: build/app/outputs/flutter-apk/app-*-release.apk
+          path: dist/*.apk
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "CamLink ${{ github.ref_name }} — 双机原相机投屏 & 白名单隐私保护 & 电脑无线摄像头"
+          body: |
+            ## 推荐下载
+            - **绝大多数现代 64 位安卓手机**：直接下载安装 `camlink-arm64-v8a-release.apk`
+            - **旧款 32 位安卓手机**：`camlink-armeabi-v7a-release.apk`
+            - **x86_64 模拟器/平板**：`camlink-x86_64-release.apk`
 
-  build-ios-unsigned:
-    needs: test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-      - run: flutter pub get
-      - run: flutter build ios --release --no-codesign
-      - name: Package unsigned IPA for sideloading (AltStore / Sideloadly)
-        run: |
-          mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
-          zip -r camlink-ios-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: camlink-ios-unsigned-ipa
-          path: camlink-ios-unsigned.ipa
+            ## 核心特性
+            - 全新暗黑影像硬件工业风 UI 与专属双环金属镜头 Logo
+            - **100% 原相机投屏**：主机一键开启系统级低延迟投屏并唤起原相机（保留人像、滤镜、夜景、高倍变焦等原厂设置）
+            - **白名单应用隐私保护**：切出白名单应用（微信/相册/桌面）自动黑屏防泄密并锁定远程触控
+            - **副机全触控遥控原相机**：点按/滑动操作原相机、可拖动标定快门准星 + 0s/2s/3s/5s 防穿帮倒计时 + 悬浮构图框与机位口令
+            - **原相机成片自动同步**：后台监听相册秒回传预览图，双指放大检查表情并一键保存无损原片
+            - **户外免流量热点直连**：Android 11+ 随机热点网段与 DHCP 网关自动探测 + VPN/AP 隔离智能诊断
+            - **电脑网页免安装测试 & OBS 无线摄像头**：支持电脑浏览器直连遥控、纯净无浮窗 1080P 模式及标准 OBS MJPEG 流
+          files: dist/*.apk
