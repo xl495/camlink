@@ -29,6 +29,7 @@ class HostSessionState {
     this.hotspotSsid,
     this.hotspotPassword,
     this.isProgrammaticHotspotActive = false,
+    this.cleanWebcamMode = false,
     this.lastCapturedThumb,
     this.statusMessage,
     this.errorMessage,
@@ -61,9 +62,20 @@ class HostSessionState {
   final String? hotspotSsid;
   final String? hotspotPassword;
   final bool isProgrammaticHotspotActive;
+  final bool cleanWebcamMode;
   final Uint8List? lastCapturedThumb;
   final String? statusMessage;
   final String? errorMessage;
+
+  String? get primaryIp => localIps.isNotEmpty ? localIps.first : null;
+
+  String get pcMonitorUrl => primaryIp == null
+      ? ''
+      : 'http://$primaryIp:$serverPort/?token=$sessionToken';
+
+  String get obsMjpegUrl => primaryIp == null
+      ? ''
+      : 'http://$primaryIp:$serverPort/mjpeg?token=$sessionToken';
 
   PairingPayload get pairingPayload => PairingPayload(
         hostName: screenInfo.deviceName,
@@ -89,6 +101,7 @@ class HostSessionState {
     String? hotspotPassword,
     bool clearHotspot = false,
     bool? isProgrammaticHotspotActive,
+    bool? cleanWebcamMode,
     Uint8List? lastCapturedThumb,
     String? statusMessage,
     bool clearStatus = false,
@@ -110,6 +123,7 @@ class HostSessionState {
           clearHotspot ? null : (hotspotPassword ?? this.hotspotPassword),
       isProgrammaticHotspotActive:
           isProgrammaticHotspotActive ?? this.isProgrammaticHotspotActive,
+      cleanWebcamMode: cleanWebcamMode ?? this.cleanWebcamMode,
       lastCapturedThumb: lastCapturedThumb ?? this.lastCapturedThumb,
       statusMessage: clearStatus ? null : (statusMessage ?? this.statusMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
@@ -356,6 +370,14 @@ class HostSessionController extends Notifier<HostSessionState> {
     );
     await _castBridge.setStreamQuality(preset);
     _broadcastScreenInfo();
+  }
+
+  Future<void> setCleanWebcamMode(bool enabled) async {
+    state = state.copyWith(cleanWebcamMode: enabled);
+    await _castBridge.setCleanWebcamMode(enabled);
+    if (enabled) {
+      await setQualityPreset(StreamQualityPreset.sharp1080p);
+    }
   }
 
   // --- Outdoor Zero-Data LocalOnlyHotspot ---

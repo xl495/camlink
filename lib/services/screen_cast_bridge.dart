@@ -182,6 +182,14 @@ class ScreenCastBridge {
     );
   }
 
+  Future<void> setCleanWebcamMode(bool clean) async {
+    if (!Platform.isAndroid) return;
+    await _methodChannel.invokeMethod<void>(
+      'setCleanWebcamMode',
+      <String, dynamic>{'clean': clean},
+    );
+  }
+
   Future<bool> injectRemoteTap(double normX, double normY) async {
     if (!Platform.isAndroid) return false;
     final bool? ok = await _methodChannel.invokeMethod<bool>(

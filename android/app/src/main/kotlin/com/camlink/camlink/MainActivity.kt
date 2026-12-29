@@ -203,6 +203,12 @@ class MainActivity : FlutterActivity() {
                 result.success(null)
             }
 
+            "setCleanWebcamMode" -> {
+                val clean = call.argument<Boolean>("clean") ?: false
+                ScreenCastService.updateCleanWebcamMode(clean)
+                result.success(null)
+            }
+
             "injectRemoteTap" -> {
                 // Privacy Lock: reject remote clicks whenever Host is outside whitelisted apps!
                 if (ScreenCastService.isPrivacyPaused) {

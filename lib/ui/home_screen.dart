@@ -29,6 +29,7 @@ class HomeScreen extends StatelessWidget {
                       '100% 原相机人像/滤镜/夜景',
                       '白名单应用隐私黑屏保护',
                       '悬浮构图框 & 原片自动同步',
+                      '💻 电脑浏览器测试 / 无线摄像头',
                     ],
                     onTap: () {
                       Navigator.of(context).push(

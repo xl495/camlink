@@ -9,6 +9,7 @@ import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/protocol_message.dart';
+import 'pc_web_portal.dart';
 
 class RegisteredMediaFile {
   const RegisteredMediaFile({
@@ -22,21 +23,28 @@ class RegisteredMediaFile {
   final Uint8List thumbnailBytes;
 }
 
-/// Phone-embedded HTTP + dual WebSocket server running on the Camera Host.
+/// Phone-embedded HTTP + dual WebSocket + MJPEG server running on the Camera Host.
 ///
 /// Endpoints:
+/// - `GET /`                    -> Zero-install PC Web Monitor & Mouse Remote Control
+/// - `GET /webcam`              -> Zero-UI edge-to-edge wireless webcam page (OBS Browser Source)
+/// - `GET /mjpeg?token=..`      -> Standard multipart MJPEG stream (OBS Virtual Camera / VLC)
 /// - `GET /health`              -> Fast reachability probe for multi-IP QR codes
-/// - `GET /ws/control?token=..` -> JSON control commands & offline WebRTC signaling
+/// - `GET /ws/control?token=..` -> JSON control commands & whitelist privacy telemetry
 /// - `GET /ws/stream?token=..`  -> Low-latency binary JPEG frame broadcast
 /// - `GET /media/thumb/<id>`    -> Instant ~200KB preview thumbnail
-/// - `GET /media/full/<id>`     -> Streaming download of 12MP/48MP lossless original
+/// - `GET /media/full/<id>`     -> Streaming download of full-res OEM original
 class HostLocalServer {
+  static const String _mjpegBoundary = 'camlinkframe';
+
   HttpServer? _server;
   String _sessionToken = '';
   String _hostName = 'CamLink Host';
 
   final Set<WebSocketChannel> _controlClients = <WebSocketChannel>{};
   final Set<WebSocketChannel> _streamClients = <WebSocketChannel>{};
+  final Set<StreamController<List<int>>> _mjpegClients =
+      <StreamController<List<int>>>{};
   final Map<String, RegisteredMediaFile> _mediaRegistry =
       <String, RegisteredMediaFile>{};
 
@@ -49,8 +57,10 @@ class HostLocalServer {
       _incomingMessagesController.stream;
   Stream<int> get clientCountStream => _clientCountController.stream;
 
-  int get connectedViewerCount => _controlClients.length;
-  bool get hasStreamSubscribers => _streamClients.isNotEmpty;
+  int get connectedViewerCount =>
+      _controlClients.length + _mjpegClients.length;
+  bool get hasStreamSubscribers =>
+      _streamClients.isNotEmpty || _mjpegClients.isNotEmpty;
   int get boundPort => _server?.port ?? 0;
   bool get isRunning => _server != null;
 
@@ -78,13 +88,52 @@ class HostLocalServer {
     FutureOr<Response> router(Request request) async {
       final List<String> segments = request.url.pathSegments;
 
+      // 1. Zero-install PC Browser Monitor & Mouse Remote Control
+      if (request.method == 'GET' &&
+          (request.url.path.isEmpty || request.url.path == 'pc')) {
+        final String providedToken =
+            request.url.queryParameters['token'] ?? '';
+        return Response.ok(
+          PcWebPortal.buildMonitorHtml(
+            hostName: _hostName,
+            initialToken: providedToken,
+          ),
+          headers: const <String, String>{
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+          },
+        );
+      }
+
+      // 2. Clean Fullscreen Wireless Webcam Page (for OBS Browser Source / Chrome Tab)
+      if (request.method == 'GET' && request.url.path == 'webcam') {
+        final String providedToken =
+            request.url.queryParameters['token'] ?? '';
+        return Response.ok(
+          PcWebPortal.buildCleanWebcamHtml(initialToken: providedToken),
+          headers: const <String, String>{
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+          },
+        );
+      }
+
+      // 3. Standard HTTP Multipart MJPEG Video Stream (for OBS Media Source / Virtual Cam / VLC)
+      if (request.method == 'GET' && request.url.path == 'mjpeg') {
+        if (!_verifyToken(request)) {
+          return Response.forbidden('Invalid session token');
+        }
+        return _handleMjpegConnection();
+      }
+
+      // 4. Health & Fast Multi-IP Probe
       if (request.method == 'GET' && request.url.path == 'health') {
         return Response.ok(
           jsonEncode(<String, dynamic>{
             'ok': true,
             'app': 'camlink',
             'hostName': _hostName,
-            'viewers': _controlClients.length,
+            'viewers': connectedViewerCount,
           }),
           headers: const <String, String>{
             'content-type': 'application/json; charset=utf-8',
@@ -93,6 +142,7 @@ class HostLocalServer {
         );
       }
 
+      // 5. Control & Binary Stream WebSockets
       if (request.url.path == 'ws/control') {
         if (!_verifyToken(request)) {
           return Response.forbidden('Invalid session token');
@@ -107,6 +157,7 @@ class HostLocalServer {
         return streamWsHandler(request);
       }
 
+      // 6. Two-Tier OEM Photo Sync (Instant Thumbnail + Lossless Original)
       if (request.method == 'GET' &&
           segments.length == 3 &&
           segments[0] == 'media') {
@@ -167,6 +218,60 @@ class HostLocalServer {
     return _server!.port;
   }
 
+  Uint8List? _lastVideoFrame;
+
+  Response _handleMjpegConnection() {
+    late final StreamController<List<int>> controller;
+    controller = StreamController<List<int>>(
+      onCancel: () {
+        if (_mjpegClients.remove(controller)) {
+          _notifyViewerCount();
+        }
+      },
+    );
+    _mjpegClients.add(controller);
+    _notifyViewerCount();
+
+    // Immediately push either the latest cached frame or a CRLF preamble so
+    // shelf_io flushes the 200 OK multipart headers onto the wire right away
+    // (critical for OBS Studio / browser <img> immediate connection).
+    final Uint8List? cached = _lastVideoFrame;
+    if (cached != null && cached.isNotEmpty) {
+      _writeMjpegFrame(controller, cached);
+    } else {
+      controller.add(const <int>[13, 10]);
+    }
+
+    return Response.ok(
+      controller.stream,
+      headers: const <String, String>{
+        'content-type':
+            'multipart/x-mixed-replace; boundary=$_mjpegBoundary',
+        'cache-control': 'no-cache, no-store, must-revalidate',
+        'pragma': 'no-cache',
+        'connection': 'keep-alive',
+        'access-control-allow-origin': '*',
+      },
+      context: const <String, Object>{
+        'shelf.io.buffer_output': false,
+      },
+    );
+  }
+
+  void _writeMjpegFrame(
+    StreamController<List<int>> client,
+    Uint8List jpegBytes,
+  ) {
+    final Uint8List header = utf8.encode(
+      '--$_mjpegBoundary\r\n'
+      'Content-Type: image/jpeg\r\n'
+      'Content-Length: ${jpegBytes.length}\r\n\r\n',
+    );
+    client.add(header);
+    client.add(jpegBytes);
+    client.add(const <int>[13, 10]);
+  }
+
   bool _verifyToken(Request request) {
     if (_sessionToken.isEmpty) {
       return true;
@@ -178,7 +283,7 @@ class HostLocalServer {
 
   void _handleControlConnection(WebSocketChannel channel) {
     _controlClients.add(channel);
-    _clientCountController.add(_controlClients.length);
+    _notifyViewerCount();
 
     channel.stream.listen(
       (dynamic data) {
@@ -197,9 +302,7 @@ class HostLocalServer {
             return;
           }
           _incomingMessagesController.add(msg);
-        } catch (_) {
-          // Ignore malformed JSON frames.
-        }
+        } catch (_) {}
       },
       onDone: () => _removeControlClient(channel),
       onError: (_) => _removeControlClient(channel),
@@ -208,7 +311,7 @@ class HostLocalServer {
 
   void _removeControlClient(WebSocketChannel channel) {
     if (_controlClients.remove(channel)) {
-      _clientCountController.add(_controlClients.length);
+      _notifyViewerCount();
     }
   }
 
@@ -221,7 +324,13 @@ class HostLocalServer {
     );
   }
 
-  /// Sends a control message to all connected Viewers.
+  void _notifyViewerCount() {
+    if (!_clientCountController.isClosed) {
+      _clientCountController.add(connectedViewerCount);
+    }
+  }
+
+  /// Sends a control message to all connected Viewers (Android app + PC browser).
   void broadcastControl(ProtocolMessage message) {
     if (_controlClients.isEmpty) {
       return;
@@ -237,26 +346,42 @@ class HostLocalServer {
     }
   }
 
-  /// Broadcasts an encoded live viewfinder JPEG frame to subscribed Viewers.
+  /// Broadcasts an encoded live JPEG frame to WebSocket stream clients AND
+  /// HTTP multipart MJPEG clients (OBS Studio / Virtual Camera / Browser).
   void broadcastVideoFrame(Uint8List jpegBytes) {
-    if (_streamClients.isEmpty) {
-      return;
+    _lastVideoFrame = jpegBytes;
+
+    if (_streamClients.isNotEmpty) {
+      for (final WebSocketChannel client
+          in List<WebSocketChannel>.from(_streamClients)) {
+        try {
+          client.sink.add(jpegBytes);
+        } catch (_) {
+          _streamClients.remove(client);
+        }
+      }
     }
-    for (final WebSocketChannel client
-        in List<WebSocketChannel>.from(_streamClients)) {
-      try {
-        client.sink.add(jpegBytes);
-      } catch (_) {
-        _streamClients.remove(client);
+
+    if (_mjpegClients.isNotEmpty) {
+      for (final StreamController<List<int>> client
+          in List<StreamController<List<int>>>.from(_mjpegClients)) {
+        if (client.isClosed || client.isPaused) {
+          continue;
+        }
+        try {
+          _writeMjpegFrame(client, jpegBytes);
+        } catch (_) {
+          _mjpegClients.remove(client);
+          _notifyViewerCount();
+        }
       }
     }
   }
 
-  /// Registers a newly captured photo or video so Viewers can fetch its
-  /// instant thumbnail and lossless original file over HTTP.
+  /// Registers a newly captured OEM photo so Android & PC Viewers can preview
+  /// and pull the lossless original file over HTTP.
   void registerCapturedMedia(RegisteredMediaFile media) {
     _mediaRegistry[media.item.id] = media;
-    // Cap in-memory thumbnail cache to the 40 most recent shots.
     if (_mediaRegistry.length > 40) {
       final String oldestKey = _mediaRegistry.keys.first;
       _mediaRegistry.remove(oldestKey);
@@ -273,8 +398,13 @@ class HostLocalServer {
         in List<WebSocketChannel>.from(_streamClients)) {
       await c.sink.close();
     }
+    for (final StreamController<List<int>> m
+        in List<StreamController<List<int>>>.from(_mjpegClients)) {
+      await m.close();
+    }
     _controlClients.clear();
     _streamClients.clear();
+    _mjpegClients.clear();
     await _server?.close(force: true);
     _server = null;
   }

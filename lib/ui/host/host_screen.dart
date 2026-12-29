@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -116,6 +117,8 @@ class _HostScreenState extends ConsumerState<HostScreen>
                 _buildHeroCastCard(state, info, controller),
                 const SizedBox(height: 16),
                 _buildWhitelistPrivacyCard(state, info, controller),
+                const SizedBox(height: 16),
+                _buildPcWebcamCard(state, controller),
                 const SizedBox(height: 16),
                 _buildPermissionsChecklistCard(info, controller),
                 const SizedBox(height: 16),
@@ -566,6 +569,164 @@ class _HostScreenState extends ConsumerState<HostScreen>
                 controller.setQualityPreset(set.first);
               }
             },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPcWebcamCard(
+    HostSessionState state,
+    HostSessionController controller,
+  ) {
+    final String pcUrl = state.pcMonitorUrl;
+    final String obsUrl = state.obsMjpegUrl;
+
+    void copyUrl(String url, String label) {
+      if (url.isEmpty) return;
+      Clipboard.setData(ClipboardData(text: url));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已复制 $label：$url'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141821),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: const Color(0xFF64D2FF).withValues(alpha: 0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.computer_rounded,
+                color: Color(0xFF64D2FF),
+                size: 22,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '💻 电脑网页测试 / 无线摄像头模式',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: '刷新电脑访问地址',
+                onPressed: controller.refreshPermissionsAndNetwork,
+                icon: const Icon(
+                  Icons.refresh_rounded,
+                  color: Colors.white60,
+                  size: 18,
+                ),
+              ),
+            ],
+          ),
+          const Text(
+            '电脑与手机连同一 Wi-Fi（或电脑连手机热点），免装软件直接用浏览器打开下方地址即可测试投屏与鼠标遥控；或接入 OBS 虚拟摄像头供腾讯会议 / Zoom / 微信视频使用。',
+            style: TextStyle(
+              color: Color(0xFF98A0B3),
+              fontSize: 12,
+              height: 1.45,
+            ),
+          ),
+          const SizedBox(height: 10),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: state.cleanWebcamMode,
+            activeThumbColor: const Color(0xFF64D2FF),
+            title: const Text(
+              '纯净摄像头模式（隐藏浮窗状态条 + 切 1080P）',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            onChanged: controller.setCleanWebcamMode,
+          ),
+          const SizedBox(height: 6),
+          if (pcUrl.isEmpty)
+            const Text(
+              '暂未检测到 Wi-Fi 或热点 IP，请连接 Wi-Fi 或开启上方热点后点击刷新。',
+              style: TextStyle(color: Color(0xFFFFD60A), fontSize: 12),
+            )
+          else ...<Widget>[
+            _urlCopyRow(
+              label: '电脑浏览器监看 / 遥控测试地址',
+              url: pcUrl,
+              onCopy: () => copyUrl(pcUrl, '电脑网页地址'),
+            ),
+            const SizedBox(height: 8),
+            _urlCopyRow(
+              label: 'OBS 虚拟摄像头 MJPEG 流地址',
+              url: obsUrl,
+              onCopy: () => copyUrl(obsUrl, 'OBS MJPEG 流地址'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _urlCopyRow({
+    required String label,
+    required String url,
+    required VoidCallback onCopy,
+  }) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: Colors.black38,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white60,
+                    fontSize: 11,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  url,
+                  style: const TextStyle(
+                    color: Color(0xFF64D2FF),
+                    fontSize: 12,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: '复制地址',
+            onPressed: onCopy,
+            icon: const Icon(
+              Icons.copy_rounded,
+              color: Colors.white70,
+              size: 18,
+            ),
           ),
         ],
       ),

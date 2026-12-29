@@ -272,5 +272,82 @@ void main() {
       await hostSub.cancel();
       await viewerSub.cancel();
     });
+
+    test('serves PC Web Monitor (/), Clean Webcam (/webcam), and live OBS multipart /mjpeg stream', () async {
+      final int port = await server.start(
+        sessionToken: 'pc8888',
+        hostName: 'PC Webcam Host',
+        preferredPort: 0,
+      );
+
+      // 1. PC Web Monitor dashboard HTML
+      final http.Response monitorResp = await http.get(
+        Uri.parse('http://127.0.0.1:$port/?token=pc8888'),
+      );
+      expect(monitorResp.statusCode, equals(200));
+      expect(monitorResp.headers['content-type'], contains('text/html'));
+      expect(monitorResp.body, contains('CamLink 电脑控制台'));
+      expect(monitorResp.body, contains('OBS Studio'));
+
+      // 2. Clean fullscreen webcam page HTML
+      final http.Response webcamResp = await http.get(
+        Uri.parse('http://127.0.0.1:$port/webcam?token=pc8888'),
+      );
+      expect(webcamResp.statusCode, equals(200));
+      expect(webcamResp.body, contains('/mjpeg?token='));
+
+      // 3. Unauthorized /mjpeg rejected with 403
+      final http.Response badMjpeg = await http.get(
+        Uri.parse('http://127.0.0.1:$port/mjpeg?token=wrong'),
+      );
+      expect(badMjpeg.statusCode, equals(403));
+
+      // 4. Authorized /mjpeg wakes up viewer count and streams valid multipart JPEG frame
+      final http.Client client = http.Client();
+      try {
+        final http.StreamedResponse mjpegResp = await client.send(
+          http.Request(
+            'GET',
+            Uri.parse('http://127.0.0.1:$port/mjpeg?token=pc8888'),
+          ),
+        );
+        expect(mjpegResp.statusCode, equals(200));
+        expect(
+          mjpegResp.headers['content-type'],
+          contains('multipart/x-mixed-replace; boundary=camlinkframe'),
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(server.connectedViewerCount, equals(1));
+        expect(server.hasStreamSubscribers, isTrue);
+
+        final Completer<List<int>> chunkCompleter = Completer<List<int>>();
+        final List<int> collected = <int>[];
+        final StreamSubscription<List<int>> sub = mjpegResp.stream.listen(
+          (List<int> chunk) {
+            collected.addAll(chunk);
+            if (collected.length >= 60 && !chunkCompleter.isCompleted) {
+              chunkCompleter.complete(collected);
+            }
+          },
+        );
+
+        final Uint8List fakeFrame = Uint8List.fromList(
+          <int>[0xFF, 0xD8, 0xFF, 0xE0, 10, 20, 30, 40, 0xFF, 0xD9],
+        );
+        server.broadcastVideoFrame(fakeFrame);
+
+        final List<int> received =
+            await chunkCompleter.future.timeout(const Duration(seconds: 3));
+        final String asAscii = latin1.decode(received);
+        expect(asAscii, contains('--camlinkframe'));
+        expect(asAscii, contains('Content-Type: image/jpeg'));
+        expect(asAscii, contains('Content-Length: ${fakeFrame.length}'));
+
+        await sub.cancel();
+      } finally {
+        client.close();
+      }
+    });
   });
 }

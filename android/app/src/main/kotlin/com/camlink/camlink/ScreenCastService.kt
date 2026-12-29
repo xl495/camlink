@@ -73,6 +73,9 @@ class ScreenCastService : Service() {
         var viewerCount: Int = 0
 
         @Volatile
+        var cleanWebcamMode: Boolean = false
+
+        @Volatile
         var currentCaptureWidth: Int = 1080
 
         @Volatile
@@ -106,6 +109,11 @@ class ScreenCastService : Service() {
         fun updateViewerCount(count: Int) {
             viewerCount = count
             activeService?.overlayManager?.updateStatus(isPrivacyPaused, count)
+        }
+
+        fun updateCleanWebcamMode(clean: Boolean) {
+            cleanWebcamMode = clean
+            activeService?.overlayManager?.setCleanWebcamMode(clean)
         }
     }
 
@@ -228,6 +236,7 @@ class ScreenCastService : Service() {
 
         setupVirtualDisplay()
         overlayManager?.show()
+        overlayManager?.setCleanWebcamMode(cleanWebcamMode)
         overlayManager?.updateStatus(isPrivacyPaused, viewerCount)
         startGalleryObserver()
 

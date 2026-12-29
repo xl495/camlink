@@ -112,6 +112,15 @@ class OverlayManager(private val context: Context) {
         }
     }
 
+    fun setCleanWebcamMode(clean: Boolean) {
+        mainHandler.post {
+            overlayView?.apply {
+                this.cleanWebcamMode = clean
+                invalidate()
+            }
+        }
+    }
+
     fun updateStrokes(showGrid: Boolean, strokes: List<OverlayStrokeData>) {
         mainHandler.post {
             overlayView?.apply {
@@ -200,6 +209,7 @@ class OverlayManager(private val context: Context) {
         var remoteTapPoint: Pair<Float, Float>? = null
         var isPrivacyPaused: Boolean = false
         var viewerCount: Int = 0
+        var cleanWebcamMode: Boolean = false
 
         private val density = resources.displayMetrics.density
 
@@ -233,8 +243,10 @@ class OverlayManager(private val context: Context) {
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
-            // 1. Compact live status pill at top-left (below status bar)
-            drawStatusPill(canvas)
+            // 1. Compact live status pill at top-left (hidden in Clean PC Webcam mode unless privacy paused)
+            if (!cleanWebcamMode || isPrivacyPaused) {
+                drawStatusPill(canvas)
+            }
 
             // If privacy shield is paused (outside whitelisted camera apps),
             // do not clutter other apps with camera grids or strokes.
