@@ -40,6 +40,13 @@ class ViewerClientService {
   String _activeToken = '';
   int _framesInLastSecond = 0;
 
+  /// Bumped whenever the current connection is replaced, closed or lost, so
+  /// late callbacks from an old socket can never affect the new one.
+  int _generation = 0;
+  bool _disposed = false;
+  Timer? _reconnectTimer;
+  static const int _maxReconnectAttempts = 20;
+
   /// Updated directly as binary JPEG frames arrive so only the viewfinder leaf
   /// widget repaints at 30fps without rebuilding surrounding UI controls.
   final ValueNotifier<Uint8List?> liveFrameNotifier =
@@ -64,8 +71,19 @@ class ViewerClientService {
   /// live video stream channels to the fastest reachable IP.
   Future<String> connect(PairingPayload payload) async {
     await disconnect();
-    _phaseController.add(ViewerConnectionPhase.probingHost);
+    final int generation = _generation;
+    _emitPhase(ViewerConnectionPhase.probingHost);
+    try {
+      return await _open(payload, generation);
+    } catch (_) {
+      if (generation == _generation) {
+        _emitPhase(ViewerConnectionPhase.error);
+      }
+      rethrow;
+    }
+  }
 
+  Future<String> _open(PairingPayload payload, int generation) async {
     final List<String> candidates =
         payload.ips.isNotEmpty ? payload.ips : <String>['172.20.10.1'];
     final String? reachableIp = await _probeFastestIp(
@@ -74,7 +92,6 @@ class ViewerClientService {
     );
 
     if (reachableIp == null) {
-      _phaseController.add(ViewerConnectionPhase.error);
       final bool vpnActive = await NetworkUtils.hasActiveVpnInterface();
       final StringBuffer reason = StringBuffer(
         '无法连接到拍摄端 (${candidates.join(", ")}:${payload.port})。\n',
@@ -100,21 +117,38 @@ class ViewerClientService {
       'ws://$reachableIp:${payload.port}/ws/stream?token=$encodedToken',
     );
 
-    _controlChannel = IOWebSocketChannel.connect(
+    final WebSocketChannel control = IOWebSocketChannel.connect(
       controlUri,
       pingInterval: const Duration(seconds: 4),
       connectTimeout: const Duration(seconds: 4),
     );
-    await _controlChannel!.ready;
+    try {
+      await control.ready;
+    } catch (_) {
+      throw const SocketException('主机拒绝了连接，请核对 8 位会话验证码，或重新扫描主机上的二维码');
+    }
 
-    _streamChannel = IOWebSocketChannel.connect(
+    final WebSocketChannel stream = IOWebSocketChannel.connect(
       streamUri,
       pingInterval: const Duration(seconds: 4),
       connectTimeout: const Duration(seconds: 4),
     );
-    await _streamChannel!.ready;
+    try {
+      await stream.ready;
+    } catch (_) {
+      unawaited(control.sink.close());
+      throw const SocketException('画面通道连接失败，请重试');
+    }
 
-    _listenChannels();
+    if (generation != _generation) {
+      unawaited(control.sink.close());
+      unawaited(stream.sink.close());
+      throw const SocketException('连接已取消');
+    }
+    _controlChannel = control;
+    _streamChannel = stream;
+
+    _listenChannels(control, stream, payload, generation);
     _startTelemetryTimers();
 
     send(
@@ -124,8 +158,65 @@ class ViewerClientService {
       ),
     );
 
-    _phaseController.add(ViewerConnectionPhase.connected);
+    _emitPhase(ViewerConnectionPhase.connected);
     return reachableIp;
+  }
+
+  void _emitPhase(ViewerConnectionPhase phase) {
+    if (!_disposed) _phaseController.add(phase);
+  }
+
+  /// Clears the picture so a dead or stopped cast never looks like a live one.
+  void clearLiveFrame() {
+    if (!_disposed) liveFrameNotifier.value = null;
+  }
+
+  void _handleConnectionLost(PairingPayload payload, int generation) {
+    if (_disposed || generation != _generation) return;
+    final WebSocketChannel? control = _controlChannel;
+    final WebSocketChannel? stream = _streamChannel;
+    final int next = _resetConnection();
+    unawaited(control?.sink.close());
+    unawaited(stream?.sink.close());
+    _emitPhase(ViewerConnectionPhase.reconnecting);
+    _scheduleReconnect(payload, next, 1);
+  }
+
+  void _scheduleReconnect(PairingPayload payload, int generation, int attempt) {
+    if (attempt > _maxReconnectAttempts) {
+      _emitPhase(ViewerConnectionPhase.error);
+      return;
+    }
+    _reconnectTimer = Timer(Duration(seconds: attempt.clamp(1, 4)), () async {
+      if (_disposed || generation != _generation) return;
+      try {
+        await _open(payload, generation);
+      } catch (_) {
+        if (!_disposed && generation == _generation) {
+          _scheduleReconnect(payload, generation, attempt + 1);
+        }
+      }
+    });
+  }
+
+  /// Detaches the current sockets, timers and picture; returns the new generation.
+  int _resetConnection() {
+    _generation += 1;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _pingTimer?.cancel();
+    _pingTimer = null;
+    _fpsTimer?.cancel();
+    _fpsTimer = null;
+    _controlChannel = null;
+    _streamChannel = null;
+    _framesInLastSecond = 0;
+    if (!_disposed) {
+      fpsNotifier.value = 0;
+      rttMsNotifier.value = 0;
+      liveFrameNotifier.value = null;
+    }
+    return _generation;
   }
 
   Future<String?> _probeFastestIp(List<String> ips, int port) async {
@@ -160,10 +251,15 @@ class ViewerClientService {
     return completer.future;
   }
 
-  void _listenChannels() {
-    _controlChannel?.stream.listen(
+  void _listenChannels(
+    WebSocketChannel control,
+    WebSocketChannel stream,
+    PairingPayload payload,
+    int generation,
+  ) {
+    control.stream.listen(
       (dynamic data) {
-        if (data is! String) {
+        if (data is! String || _disposed || generation != _generation) {
           return;
         }
         try {
@@ -180,12 +276,15 @@ class ViewerClientService {
           _incomingMessagesController.add(msg);
         } catch (_) {}
       },
-      onDone: () => _phaseController.add(ViewerConnectionPhase.disconnected),
-      onError: (_) => _phaseController.add(ViewerConnectionPhase.error),
+      onDone: () => _handleConnectionLost(payload, generation),
+      onError: (_) => _handleConnectionLost(payload, generation),
     );
 
-    _streamChannel?.stream.listen(
+    stream.stream.listen(
       (dynamic data) {
+        if (_disposed || generation != _generation) return;
+        // Acknowledge so the Host can skip frames when this link is slow.
+        stream.sink.add('a');
         if (data is Uint8List) {
           _framesInLastSecond += 1;
           liveFrameNotifier.value = data;
@@ -194,8 +293,8 @@ class ViewerClientService {
           liveFrameNotifier.value = Uint8List.fromList(data);
         }
       },
-      onDone: () {},
-      onError: (_) {},
+      onDone: () => _handleConnectionLost(payload, generation),
+      onError: (_) => _handleConnectionLost(payload, generation),
     );
   }
 
@@ -276,20 +375,18 @@ class ViewerClientService {
   }
 
   Future<void> disconnect() async {
-    _pingTimer?.cancel();
-    _pingTimer = null;
-    _fpsTimer?.cancel();
-    _fpsTimer = null;
-    await _controlChannel?.sink.close();
-    await _streamChannel?.sink.close();
-    _controlChannel = null;
-    _streamChannel = null;
+    final WebSocketChannel? control = _controlChannel;
+    final WebSocketChannel? stream = _streamChannel;
+    _resetConnection();
     _activeHostIp = null;
-    fpsNotifier.value = 0;
+    await control?.sink.close();
+    await stream?.sink.close();
   }
 
   Future<void> dispose() async {
-    await disconnect();
+    final Future<void> closing = disconnect();
+    _disposed = true;
+    await closing;
     liveFrameNotifier.dispose();
     rttMsNotifier.dispose();
     fpsNotifier.dispose();

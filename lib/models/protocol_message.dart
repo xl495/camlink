@@ -147,6 +147,9 @@ class ProtocolMessage {
   static const String typePing = 'ping';
   static const String typePong = 'pong';
 
+  /// Short human-readable feedback from the Host (e.g. camera launch blocked).
+  static const String typeHostNotice = 'host_notice';
+
   // --- Remote Screen Touch & OEM Camera Commands (Viewer -> Host) ---
   static const String typeRemoteTap = 'cmd_remote_tap';
   static const String typeRemoteSwipe = 'cmd_remote_swipe';
@@ -173,6 +176,11 @@ class ProtocolMessage {
   // --- Builders ---
   static ProtocolMessage hostScreenInfo(HostScreenInfo info) =>
       ProtocolMessage(type: typeHostScreenInfo, payload: info.toJson());
+
+  static ProtocolMessage hostNotice(String text) => ProtocolMessage(
+        type: typeHostNotice,
+        payload: <String, dynamic>{'text': text},
+      );
 
   static ProtocolMessage remoteTap(double normX, double normY) =>
       ProtocolMessage(

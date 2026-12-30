@@ -1,17 +1,18 @@
 enum StreamQualityPreset {
-  fast540p('极速 540P', 540, 62, 24),
+  fast540p('极速 540P', 540, 68, 24),
   balanced720p('高清 720P', 720, 72, 24),
-  sharp1080p('超清 1080P', 1080, 78, 20);
+  sharp1080p('超清 1080P', 1080, 72, 20);
 
   const StreamQualityPreset(
     this.label,
-    this.maxLongSide,
+    this.shortSide,
     this.jpegQuality,
     this.targetFps,
   );
 
   final String label;
-  final int maxLongSide;
+  /// Pixels along the short screen edge (the usual meaning of "720P").
+  final int shortSide;
   final int jpegQuality;
   final int targetFps;
 }

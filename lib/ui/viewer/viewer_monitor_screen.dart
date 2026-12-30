@@ -1,10 +1,13 @@
-import 'dart:typed_data';
+import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/host_screen_info.dart';
 import '../../models/protocol_message.dart';
+import '../../services/screen_cast_bridge.dart';
+import '../../services/viewer_client_service.dart';
 import '../../state/viewer_session_controller.dart';
 import '../../theme/cam_tokens.dart';
 import '../widgets/cam_widgets.dart';
@@ -24,6 +27,42 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
   Offset? _draftShutterPoint;
   String? _sentCueName;
   bool _showDelayPopup = false;
+
+  bool _immersive = false;
+  bool _railCollapsed = false;
+
+  /// Vertical position of the full-screen control rail (fraction of free space).
+  double _railPosition = 0.4;
+
+  final ScreenCastBridge _platform = ScreenCastBridge();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_platform.setKeepScreenOn(true));
+  }
+
+  @override
+  void dispose() {
+    unawaited(_platform.setKeepScreenOn(false));
+    if (_immersive) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
+    super.dispose();
+  }
+
+  void _setImmersive(bool on) {
+    setState(() {
+      _immersive = on;
+      _showDelayPopup = false;
+      _railCollapsed = false;
+    });
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        on ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      ),
+    );
+  }
 
   void _openFilmstripSheet() {
     showModalBottomSheet<void>(
@@ -53,9 +92,165 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
     final ViewerSessionController controller =
         ref.read(viewerSessionProvider.notifier);
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(
+    // In full screen, the system back gesture leaves full screen first.
+    return PopScope(
+      canPop: !_immersive,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (!didPop && _immersive) _setImmersive(false);
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: _immersive
+            ? _buildImmersiveBody(state, controller)
+            : _buildStandardBody(state, controller),
+      ),
+    );
+  }
+
+  Widget _buildImmersiveBody(
+    ViewerSessionState state,
+    ViewerSessionController controller,
+  ) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints box) {
+        final double railHeight = _railCollapsed ? 64 : 212;
+        final double freeHeight =
+            (box.maxHeight - railHeight).clamp(0.0, double.infinity);
+        return Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            Center(child: _buildMirroredScreenArea(state, controller)),
+            Positioned(
+              right: _railCollapsed ? 0 : 6,
+              top: freeHeight * _railPosition,
+              child: GestureDetector(
+                onVerticalDragUpdate: (DragUpdateDetails details) {
+                  if (freeHeight <= 0) return;
+                  setState(() {
+                    _railPosition =
+                        (_railPosition + details.delta.dy / freeHeight)
+                            .clamp(0.0, 1.0);
+                  });
+                },
+                child: _buildImmersiveRail(state, controller, railHeight),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Compact draggable rail so the mirrored picture can own the whole screen.
+  Widget _buildImmersiveRail(
+    ViewerSessionState state,
+    ViewerSessionController controller,
+    double height,
+  ) {
+    final BoxDecoration decoration = BoxDecoration(
+      color: const Color(0xB8141820),
+      borderRadius: _railCollapsed
+          ? const BorderRadius.horizontal(left: Radius.circular(16))
+          : BorderRadius.circular(28),
+      border: Border.all(color: CamColors.edgeStroke),
+    );
+
+    if (_railCollapsed) {
+      return Semantics(
+        button: true,
+        label: '展开控制栏',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _railCollapsed = false),
+          child: Container(
+            width: 30,
+            height: height,
+            decoration: decoration,
+            child: const Icon(
+              Icons.chevron_left_rounded,
+              color: CamColors.text,
+              size: 22,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final int shown = state.countdownRemaining > 0
+        ? state.countdownRemaining
+        : state.selectedDelaySec;
+    return Container(
+      width: 56,
+      height: height,
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      decoration: decoration,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          IconButton(
+            tooltip: '退出全屏',
+            onPressed: () => _setImmersive(false),
+            icon: const Icon(
+              Icons.fullscreen_exit_rounded,
+              color: CamColors.text,
+            ),
+          ),
+          Semantics(
+            button: true,
+            label: '远程快门',
+            child: GestureDetector(
+              onTap: controller.triggerPinnedShutter,
+              child: Container(
+                width: 46,
+                height: 46,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: state.isReceivingCast &&
+                          !state.hostScreenInfo.isPrivacyPaused
+                      ? Colors.white
+                      : Colors.white38,
+                  border: Border.all(color: const Color(0xFF7E8696), width: 3),
+                ),
+                child: shown > 0
+                    ? Text(
+                        '$shown',
+                        style: CamText.monoLg.copyWith(
+                          fontSize: 17,
+                          color: CamColors.onAmber,
+                        ),
+                      )
+                    : null,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '九宫格',
+            onPressed: controller.toggleGrid,
+            icon: Icon(
+              Icons.grid_on_rounded,
+              size: 20,
+              color: state.showGrid ? CamColors.amber : CamColors.text,
+            ),
+          ),
+          IconButton(
+            tooltip: '收起控制栏',
+            onPressed: () => setState(() => _railCollapsed = true),
+            icon: const Icon(
+              Icons.chevron_right_rounded,
+              color: CamColors.text,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStandardBody(
+    ViewerSessionState state,
+    ViewerSessionController controller,
+  ) {
+    return SafeArea(
         child: Stack(
           children: <Widget>[
             Column(
@@ -145,7 +340,6 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
               ),
           ],
         ),
-      ),
     );
   }
 
@@ -174,8 +368,13 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
             ),
           ),
           const SizedBox(width: 6),
-          // RTT / FPS / Privacy Pill
-          CamHudGlass(
+          // RTT / FPS / Privacy Pill (shrinks on narrow phones)
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: CamHudGlass(
             padding: const EdgeInsets.symmetric(horizontal: 11),
             borderColor: info.isPrivacyPaused
                 ? CamColors.red.withValues(alpha: 0.45)
@@ -198,6 +397,21 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                     return ValueListenableBuilder<int>(
                       valueListenable: controller.clientService.fpsNotifier,
                       builder: (_, int fps, _) {
+                        if (!state.isReceivingCast) {
+                          return Text(
+                            state.isConnected
+                                ? '未投屏'
+                                : state.phase ==
+                                        ViewerConnectionPhase.reconnecting
+                                    ? '重连中'
+                                    : '已断开',
+                            style: const TextStyle(
+                              color: CamColors.redSoftText,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          );
+                        }
                         if (info.isPrivacyPaused) {
                           return const Text(
                             '隐私暂停',
@@ -221,13 +435,16 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                 ),
               ],
             ),
+                ),
+              ),
+            ),
           ),
-          const Spacer(),
+          const SizedBox(width: 6),
           // Resolution Pill
           CamHudGlass(
             onTap: controller.cycleStreamQuality,
             child: Text(
-              '${info.qualityPreset.maxLongSide}P',
+              '${info.qualityPreset.shortSide}P',
               style: CamText.mono.copyWith(
                 color: CamColors.text,
                 fontWeight: FontWeight.w600,
@@ -249,32 +466,100 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
           const SizedBox(width: 6),
           // Auto-Save Original Button
           CamHudGlass(
+            width: 38,
+            padding: EdgeInsets.zero,
             onTap: controller.toggleAutoSaveOriginals,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(
-                  state.autoSaveOriginals
-                      ? Icons.cloud_done_rounded
-                      : Icons.save_alt_rounded,
-                  size: 17,
-                  color:
-                      state.autoSaveOriginals ? CamColors.amber : CamColors.text,
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  state.autoSaveOriginals ? '自动存' : '手动存',
-                  style: CamText.label.copyWith(
-                    fontSize: 12,
-                    color: state.autoSaveOriginals
-                        ? CamColors.amber
-                        : CamColors.text,
-                  ),
-                ),
-              ],
+            child: Icon(
+              state.autoSaveOriginals
+                  ? Icons.cloud_done_rounded
+                  : Icons.save_alt_rounded,
+              size: 18,
+              color: state.autoSaveOriginals ? CamColors.amber : CamColors.text,
+              semanticLabel: state.autoSaveOriginals ? '自动存原片：开' : '自动存原片：关',
             ),
           ),
+          const SizedBox(width: 6),
+          // Full Screen Button
+          CamHudGlass(
+            width: 38,
+            padding: EdgeInsets.zero,
+            onTap: () => _setImmersive(true),
+            child: const Icon(
+              Icons.fullscreen_rounded,
+              size: 23,
+              color: CamColors.text,
+              semanticLabel: '全屏监看',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Shown instead of a frozen last frame whenever no live picture is coming in.
+  Widget _buildNoPicture(
+    ViewerSessionState state,
+    ViewerSessionController controller,
+  ) {
+    final bool reconnecting =
+        state.phase == ViewerConnectionPhase.reconnecting ||
+            state.phase == ViewerConnectionPhase.probingHost ||
+            state.phase == ViewerConnectionPhase.joiningHotspot;
+    final String text;
+    String? action;
+    VoidCallback? onAction;
+    if (reconnecting) {
+      text = '连接已断开，正在自动重连';
+    } else if (!state.isConnected) {
+      text = '无法重新连上主机\n请确认两台手机仍在同一网络';
+      action = '重试连接';
+      onAction = controller.retryConnection;
+    } else if (!state.hostScreenInfo.isCasting) {
+      text = '已连接主机，但还没有开始投屏';
+      action = '请主机开启投屏';
+      onAction = controller.requestOpenHostCamera;
+    } else {
+      text = '正在同步原相机画面';
+    }
+
+    return Container(
+      color: CamColors.surface1,
+      padding: const EdgeInsets.all(20),
+      alignment: Alignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (action == null)
+            const CircularProgressIndicator(
+              color: CamColors.amber,
+              strokeWidth: 2.5,
+            )
+          else
+            Icon(
+              state.isConnected
+                  ? Icons.cast_rounded
+                  : Icons.wifi_off_rounded,
+              color: CamColors.text2,
+              size: 34,
+            ),
+          const SizedBox(height: 16),
+          Text(text, textAlign: TextAlign.center, style: CamText.caption),
+          if (action != null) ...<Widget>[
+            const SizedBox(height: 18),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: CamColors.amber,
+                foregroundColor: CamColors.onAmber,
+                minimumSize: const Size(0, 46),
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                shape: const RoundedRectangleBorder(
+                  borderRadius: CamRadius.md,
+                ),
+              ),
+              onPressed: onAction,
+              child: Text(action, style: CamText.button),
+            ),
+          ],
         ],
       ),
     );
@@ -293,21 +578,25 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
     final Offset activePin = _draftShutterPoint ?? state.shutterPoint;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      padding: _immersive
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       child: AspectRatio(
         aspectRatio: info.aspectRatio,
         child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0x26FFFFFF)),
-            boxShadow: const <BoxShadow>[
-              BoxShadow(
-                color: Color(0x8C000000),
-                blurRadius: 40,
-                offset: Offset(0, 14),
-              ),
-            ],
-          ),
+          decoration: _immersive
+              ? const BoxDecoration(color: Colors.black)
+              : BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0x26FFFFFF)),
+                  boxShadow: const <BoxShadow>[
+                    BoxShadow(
+                      color: Color(0x8C000000),
+                      blurRadius: 40,
+                      offset: Offset(0, 14),
+                    ),
+                  ],
+                ),
           clipBehavior: Clip.antiAlias,
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
@@ -376,29 +665,10 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                         valueListenable:
                             controller.clientService.liveFrameNotifier,
                         builder: (_, Uint8List? frameBytes, _) {
-                          if (frameBytes == null || frameBytes.isEmpty) {
-                            return Container(
-                              color: CamColors.surface1,
-                              padding: const EdgeInsets.all(24),
-                              alignment: Alignment.center,
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  const CircularProgressIndicator(
-                                    color: CamColors.amber,
-                                    strokeWidth: 2.5,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    info.isCasting
-                                        ? '已连接主机，正在同步原相机画面...'
-                                        : '已连接主机\n请在主机点击「开启投屏并打开系统原相机」',
-                                    textAlign: TextAlign.center,
-                                    style: CamText.caption,
-                                  ),
-                                ],
-                              ),
-                            );
+                          if (!state.isReceivingCast ||
+                              frameBytes == null ||
+                              frameBytes.isEmpty) {
+                            return _buildNoPicture(state, controller);
                           }
                           return Image.memory(
                             frameBytes,
@@ -411,7 +681,7 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                     ),
 
                     // Synchronized Composition Overlay & Crosshair
-                    if (!info.isPrivacyPaused)
+                    if (state.isReceivingCast && !info.isPrivacyPaused)
                       CompositionOverlay(
                         showGrid: state.showGrid,
                         strokes: state.strokes,
@@ -490,7 +760,7 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                       ),
 
                     // Frosted Privacy Shield Black-Out matching `.priv`
-                    if (info.isPrivacyPaused)
+                    if (state.isReceivingCast && info.isPrivacyPaused)
                       ClipRect(
                         child: BackdropFilter(
                           filter: CamGlass.privacyBlur,
@@ -568,7 +838,7 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                     // Floating Toast Pill
                     if (state.statusBanner != null)
                       Positioned(
-                        top: 12,
+                        top: _immersive ? 48 : 12,
                         left: 14,
                         right: 14,
                         child: Center(

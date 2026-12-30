@@ -113,6 +113,9 @@ class ViewerSessionState {
 
   bool get isConnected => phase == ViewerConnectionPhase.connected;
 
+  /// Connected AND the Host is really casting (being connected is not enough).
+  bool get isReceivingCast => isConnected && hostScreenInfo.isCasting;
+
   ViewerSessionState copyWith({
     ViewerConnectionPhase? phase,
     List<PairingPayload>? discoveredHosts,
@@ -194,7 +197,11 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
 
     _phaseSub = clientService.phaseStream.listen((ViewerConnectionPhase phase) {
       if (!_disposed) {
-        state = state.copyWith(phase: phase);
+        state = state.copyWith(
+          phase: phase,
+          countdownRemaining:
+              phase == ViewerConnectionPhase.connected ? null : 0,
+        );
       }
     });
 
@@ -277,6 +284,12 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     }
   }
 
+  /// Manual retry once automatic reconnecting has given up.
+  Future<void> retryConnection() async {
+    final PairingPayload? payload = state.pendingPayload;
+    if (payload != null) await connectWithPayload(payload);
+  }
+
   Future<bool> connectManualIp({
     required String ip,
     int port = 8765,
@@ -299,6 +312,13 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
       case ProtocolMessage.typeHostScreenInfo:
         final HostScreenInfo info = HostScreenInfo.fromJson(msg.payload);
         state = state.copyWith(hostScreenInfo: info);
+        if (!info.isCasting) {
+          clientService.clearLiveFrame();
+        }
+
+      case ProtocolMessage.typeHostNotice:
+        final String text = (msg.payload['text'] as String?) ?? '';
+        if (text.isNotEmpty) _showBriefBanner(text);
 
       case ProtocolMessage.typeCountdownTick:
         final int rem = (msg.payload['remainingSec'] as num?)?.toInt() ?? 0;
@@ -401,6 +421,8 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
       return;
     }
 
+    if (!state.isReceivingCast) return;
+
     if (state.hostScreenInfo.isPrivacyPaused) {
       _showBriefBanner('🔒 主机处于非白名单隐私保护中，远程触控已自动锁定');
       return;
@@ -424,6 +446,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   }
 
   void handleRemoteSwipe(Offset startNorm, Offset endNorm) {
+    if (!state.isReceivingCast) return;
     if (state.hostScreenInfo.isPrivacyPaused) {
       _showBriefBanner('🔒 主机处于非白名单隐私保护中，远程触控已自动锁定');
       return;
@@ -448,6 +471,10 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   }
 
   void triggerPinnedShutter() {
+    if (!state.isReceivingCast) {
+      _showBriefBanner('主机还没有开始投屏，暂时不能遥控快门');
+      return;
+    }
     if (state.hostScreenInfo.isPrivacyPaused) {
       _showBriefBanner('🔒 主机已切出白名单应用，请主机切回相机后再拍');
       return;
@@ -469,7 +496,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
   void requestOpenHostCamera() {
     HapticFeedback.lightImpact();
     clientService.send(ProtocolMessage.openCamera());
-    _showBriefBanner('📸 已通知主机打开系统原相机');
+    _showBriefBanner('已发送请求，等待主机响应');
   }
 
   void cycleStreamQuality() {

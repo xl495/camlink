@@ -27,6 +27,22 @@ class InstalledAppItem {
   final bool isCameraApp;
 }
 
+/// What actually happened after asking Android to open the OEM camera. The
+/// system can drop background launches without any error.
+enum CameraLaunchStatus {
+  opened,
+  unconfirmed,
+  blocked,
+  noCamera;
+
+  static CameraLaunchStatus parse(String? raw) => switch (raw) {
+        'opened' => opened,
+        'blocked' => blocked,
+        'no_camera' => noCamera,
+        _ => unconfirmed,
+      };
+}
+
 class HostNativePermissions {
   const HostNativePermissions({
     required this.accessibilityEnabled,
@@ -155,11 +171,19 @@ class ScreenCastBridge {
     await _methodChannel.invokeMethod<void>('stopScreenCast');
   }
 
-  Future<bool> openSystemCamera() async {
-    if (!Platform.isAndroid) return false;
-    final bool? ok =
-        await _methodChannel.invokeMethod<bool>('openSystemCamera');
-    return ok ?? false;
+  Future<CameraLaunchStatus> openSystemCamera() async {
+    if (!Platform.isAndroid) return CameraLaunchStatus.noCamera;
+    return CameraLaunchStatus.parse(
+      await _methodChannel.invokeMethod<String>('openSystemCamera'),
+    );
+  }
+
+  Future<void> setKeepScreenOn(bool on) async {
+    if (!Platform.isAndroid) return;
+    await _methodChannel.invokeMethod<void>(
+      'setKeepScreenOn',
+      <String, dynamic>{'on': on},
+    );
   }
 
   Future<void> setStreamQuality(StreamQualityPreset preset) async {
@@ -167,7 +191,7 @@ class ScreenCastBridge {
     await _methodChannel.invokeMethod<void>(
       'setStreamQuality',
       <String, dynamic>{
-        'maxLongSide': preset.maxLongSide,
+        'shortSide': preset.shortSide,
         'jpegQuality': preset.jpegQuality,
         'targetFps': preset.targetFps,
       },

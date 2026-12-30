@@ -43,6 +43,14 @@ class HostLocalServer {
 
   final Set<WebSocketChannel> _controlClients = <WebSocketChannel>{};
   final Set<WebSocketChannel> _streamClients = <WebSocketChannel>{};
+
+  /// Frames sent but not yet acknowledged, per stream client. Clients answer
+  /// each frame with a tiny message; slow ones skip frames instead of building
+  /// up an ever-growing delay. Clients that never answer are not throttled.
+  final Map<WebSocketChannel, int> _unackedFrames = <WebSocketChannel, int>{};
+  final Set<WebSocketChannel> _ackingClients = <WebSocketChannel>{};
+  static const int _maxUnackedFrames = 4;
+  static const Duration _socketPing = Duration(seconds: 5);
   final Set<StreamController<List<int>>> _mjpegClients =
       <StreamController<List<int>>>{};
   final Map<String, RegisteredMediaFile> _mediaRegistry =
@@ -77,12 +85,14 @@ class HostLocalServer {
       (WebSocketChannel channel, String? subprotocol) {
         _handleControlConnection(channel);
       },
+      pingInterval: _socketPing,
     );
 
     final Handler streamWsHandler = webSocketHandler(
       (WebSocketChannel channel, String? subprotocol) {
         _handleStreamConnection(channel);
       },
+      pingInterval: _socketPing,
     );
 
     FutureOr<Response> router(Request request) async {
@@ -318,11 +328,25 @@ class HostLocalServer {
   void _handleStreamConnection(WebSocketChannel channel) {
     _streamClients.add(channel);
     channel.stream.listen(
-      (_) {},
-      onDone: () => _streamClients.remove(channel),
-      onError: (_) => _streamClients.remove(channel),
+      (_) {
+        _ackingClients.add(channel);
+        final int pending = _unackedFrames[channel] ?? 0;
+        _unackedFrames[channel] = pending > 0 ? pending - 1 : 0;
+      },
+      onDone: () => _removeStreamClient(channel),
+      onError: (_) => _removeStreamClient(channel),
     );
   }
+
+  void _removeStreamClient(WebSocketChannel channel) {
+    _streamClients.remove(channel);
+    _unackedFrames.remove(channel);
+    _ackingClients.remove(channel);
+  }
+
+  /// Drops the cached frame so new clients never see a picture from before the
+  /// cast stopped or the privacy shield kicked in.
+  void clearLastFrame() => _lastVideoFrame = null;
 
   void _notifyViewerCount() {
     if (!_clientCountController.isClosed) {
@@ -354,10 +378,15 @@ class HostLocalServer {
     if (_streamClients.isNotEmpty) {
       for (final WebSocketChannel client
           in List<WebSocketChannel>.from(_streamClients)) {
+        final int pending = _unackedFrames[client] ?? 0;
+        if (_ackingClients.contains(client) && pending >= _maxUnackedFrames) {
+          continue;
+        }
         try {
           client.sink.add(jpegBytes);
+          _unackedFrames[client] = pending + 1;
         } catch (_) {
-          _streamClients.remove(client);
+          _removeStreamClient(client);
         }
       }
     }
@@ -404,6 +433,9 @@ class HostLocalServer {
     }
     _controlClients.clear();
     _streamClients.clear();
+    _unackedFrames.clear();
+    _ackingClients.clear();
+    _lastVideoFrame = null;
     _mjpegClients.clear();
     await _server?.close(force: true);
     _server = null;

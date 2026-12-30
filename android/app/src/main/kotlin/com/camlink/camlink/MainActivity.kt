@@ -2,11 +2,17 @@ package com.camlink.camlink
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -20,6 +26,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -33,6 +40,7 @@ class MainActivity : FlutterActivity() {
     private val stateEventChannelName = "com.camlink/screencast_events"
 
     private val requestCodeMediaProjection = 9042
+    private val openCameraNotificationId = 8766
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
@@ -40,6 +48,7 @@ class MainActivity : FlutterActivity() {
 
     private var pendingScreenCastResult: MethodChannel.Result? = null
     private var autoOpenCameraAfterCast: Boolean = false
+    private var isActivityResumed: Boolean = false
     private var frameEventSink: EventChannel.EventSink? = null
     private var stateEventSink: EventChannel.EventSink? = null
 
@@ -166,14 +175,26 @@ class MainActivity : FlutterActivity() {
                 autoOpenCameraAfterCast = call.argument<Boolean>("openCamera") ?: true
                 if (ScreenCastService.isRunning) {
                     if (autoOpenCameraAfterCast) {
-                        launchSystemCameraApp()
+                        openSystemCamera(null)
                     }
                     result.success(true)
                     return
                 }
+                if (pendingScreenCastResult != null) {
+                    // The system consent dialog is already showing.
+                    result.success(false)
+                    return
+                }
                 pendingScreenCastResult = result
                 val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                startActivityForResult(pm.createScreenCaptureIntent(), requestCodeMediaProjection)
+                val consentIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    // Skip Android 14's "single app" option: it would keep sharing the
+                    // picked app instead of the camera we open next.
+                    pm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                } else {
+                    pm.createScreenCaptureIntent()
+                }
+                startActivityForResult(consentIntent, requestCodeMediaProjection)
             }
 
             "stopScreenCast" -> {
@@ -185,15 +206,23 @@ class MainActivity : FlutterActivity() {
             }
 
             "openSystemCamera" -> {
-                val launched = launchSystemCameraApp()
-                result.success(launched)
+                openSystemCamera(result)
+            }
+
+            "setKeepScreenOn" -> {
+                if (call.argument<Boolean>("on") == true) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                result.success(null)
             }
 
             "setStreamQuality" -> {
-                val maxLongSide = call.argument<Int>("maxLongSide") ?: 720
+                val shortSide = call.argument<Int>("shortSide") ?: 720
                 val quality = call.argument<Int>("jpegQuality") ?: 72
                 val targetFps = call.argument<Int>("targetFps") ?: 24
-                ScreenCastService.updateStreamQuality(maxLongSide, quality, targetFps)
+                ScreenCastService.updateStreamQuality(shortSide, quality, targetFps)
                 result.success(null)
             }
 
@@ -299,7 +328,7 @@ class MainActivity : FlutterActivity() {
                     startService(serviceIntent)
                 }
                 if (autoOpenCameraAfterCast) {
-                    mainHandler.postDelayed({ launchSystemCameraApp() }, 450L)
+                    mainHandler.postDelayed({ openSystemCamera(null) }, 450L)
                 }
                 callback?.success(true)
             } else {
@@ -308,22 +337,137 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun launchSystemCameraApp(): Boolean {
-        val candidates = listOf(
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        super.onPause()
+    }
+
+    /** Camera-capable packages, preinstalled ones first. */
+    private fun findCameraPackages(): List<String> {
+        return listOf(
             Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
             Intent(MediaStore.ACTION_IMAGE_CAPTURE)
         )
-        for (intent in candidates) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (intent.resolveActivity(packageManager) != null) {
-                try {
-                    startActivity(intent)
-                    return true
-                } catch (_: Exception) {
-                }
+            .flatMap { packageManager.queryIntentActivities(it, PackageManager.MATCH_DEFAULT_ONLY) }
+            .mapNotNull { it.activityInfo }
+            .filter { it.packageName != packageName }
+            .sortedByDescending { (it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 }
+            .map { it.packageName }
+            .distinct()
+    }
+
+    /**
+     * ACTION_IMAGE_CAPTURE is deliberately not used for launching: it throws
+     * SecurityException while our own declared CAMERA permission is not granted.
+     */
+    private fun buildCameraIntents(cameraPackages: List<String>): List<Intent> {
+        val intents = ArrayList<Intent>()
+        val still = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+        val defaultPkg = packageManager
+            .resolveActivity(still, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        // When several cameras are installed this resolves to the system chooser; skip it.
+        if (defaultPkg != null && defaultPkg in cameraPackages) {
+            intents.add(Intent(still).setPackage(defaultPkg))
+        }
+        for (pkg in cameraPackages) {
+            val direct = Intent(still).setPackage(pkg)
+            if (direct.resolveActivity(packageManager) != null) {
+                intents.add(direct)
+            }
+            packageManager.getLaunchIntentForPackage(pkg)?.let { intents.add(it) }
+        }
+        intents.forEach { it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        return intents
+    }
+
+    /**
+     * Opens the OEM camera and reports what really happened. Android drops
+     * background activity launches without throwing, so the outcome is checked
+     * shortly afterwards: `opened`, `unconfirmed`, `blocked` or `no_camera`.
+     */
+    private fun openSystemCamera(result: MethodChannel.Result?) {
+        val cameraPackages = findCameraPackages()
+        val intents = buildCameraIntents(cameraPackages)
+        val wasForeground = isActivityResumed
+        val launched = intents.firstOrNull { intent ->
+            try {
+                startActivity(intent)
+                true
+            } catch (_: Exception) {
+                false
             }
         }
-        return false
+        if (launched == null) {
+            reportCameraLaunch("no_camera", result)
+            return
+        }
+
+        mainHandler.postDelayed({
+            val status = when {
+                wasForeground -> if (isActivityResumed) "blocked" else "opened"
+                CamLinkAccessibilityService.isEnabled() ->
+                    if (CamLinkAccessibilityService.currentForegroundPackage in cameraPackages) {
+                        "opened"
+                    } else {
+                        "blocked"
+                    }
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                    Settings.canDrawOverlays(this) -> "unconfirmed"
+                else -> "blocked"
+            }
+            if (status == "blocked") {
+                showOpenCameraNotification(launched)
+            } else {
+                notificationManager().cancel(openCameraNotificationId)
+            }
+            reportCameraLaunch(status, result)
+        }, 1500L)
+    }
+
+    private fun reportCameraLaunch(status: String, result: MethodChannel.Result?) {
+        if (result != null) {
+            result.success(status)
+        } else {
+            stateEventSink?.success(mapOf("event" to "camera_launch", "status" to status))
+        }
+    }
+
+    private fun notificationManager(): NotificationManager =
+        getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    /** Tapping a notification may always start an activity, so it is the fallback. */
+    private fun showOpenCameraNotification(cameraIntent: Intent) {
+        val channelId = "camlink_open_camera"
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notificationManager().createNotificationChannel(
+                NotificationChannel(channelId, "打开相机提醒", NotificationManager.IMPORTANCE_HIGH)
+            )
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH)
+        }
+        val tapIntent = PendingIntent.getActivity(
+            this,
+            1,
+            cameraIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        notificationManager().notify(
+            openCameraNotificationId,
+            builder
+                .setContentTitle("副机请你打开相机")
+                .setContentText("点这里打开系统相机")
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentIntent(tapIntent)
+                .setAutoCancel(true)
+                .build()
+        )
     }
 
     /**

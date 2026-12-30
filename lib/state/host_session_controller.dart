@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -369,7 +370,58 @@ class HostSessionController extends Notifier<HostSessionState> {
   }
 
   Future<void> openSystemCamera() async {
-    await _castBridge.openSystemCamera();
+    _reportCameraLaunch(await _castBridge.openSystemCamera());
+  }
+
+  /// Tells both phones when the camera did not open, instead of failing silently.
+  void _reportCameraLaunch(CameraLaunchStatus status) {
+    if (_disposed) return;
+    switch (status) {
+      case CameraLaunchStatus.opened:
+        state = state.copyWith(clearError: true);
+        _server.broadcastControl(
+          ProtocolMessage.hostNotice('主机已打开原相机'),
+        );
+      case CameraLaunchStatus.unconfirmed:
+        _server.broadcastControl(
+          ProtocolMessage.hostNotice('已请求打开相机，若主机没反应请手动打开'),
+        );
+      case CameraLaunchStatus.blocked:
+        state = state.copyWith(
+          errorMessage: '系统拦截了自动打开相机。请点通知打开，并允许「悬浮窗」；'
+              '小米/OPPO/vivo 还需在应用权限里允许「后台弹出界面」。',
+        );
+        _server.broadcastControl(
+          ProtocolMessage.hostNotice('主机系统拦截了打开相机，请在主机上点通知打开'),
+        );
+      case CameraLaunchStatus.noCamera:
+        state = state.copyWith(errorMessage: '没有找到可打开的相机应用，请手动打开相机');
+        _server.broadcastControl(
+          ProtocolMessage.hostNotice('主机没有找到相机应用，请手动打开'),
+        );
+    }
+  }
+
+  /// Viewer pressed "open camera". Without an active cast the camera alone would
+  /// still leave the Viewer blank, so ask for the screen-cast consent first.
+  Future<void> _handleOpenCameraRequest() async {
+    if (state.screenInfo.isCasting) {
+      await openSystemCamera();
+      return;
+    }
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      _server.broadcastControl(
+        ProtocolMessage.hostNotice('主机尚未开启投屏，请在主机打开 CamLink 并点「开启投屏」'),
+      );
+      return;
+    }
+    _server.broadcastControl(
+      ProtocolMessage.hostNotice('请在主机上允许投屏授权'),
+    );
+    await startScreenCast();
+    if (!_disposed && !state.screenInfo.isCasting) {
+      _server.broadcastControl(ProtocolMessage.hostNotice('主机未允许投屏授权'));
+    }
   }
 
   Future<void> setQualityPreset(StreamQualityPreset preset) async {
@@ -464,7 +516,30 @@ class HostSessionController extends Notifier<HostSessionState> {
         );
         _broadcastScreenInfo();
 
+      case 'cast_resized':
+        state = state.copyWith(
+          screenInfo: state.screenInfo.copyWith(
+            screenWidth: (event['screenWidth'] as num?)?.toInt(),
+            screenHeight: (event['screenHeight'] as num?)?.toInt(),
+          ),
+        );
+        _broadcastScreenInfo();
+
+      case 'camera_launch':
+        _reportCameraLaunch(
+          CameraLaunchStatus.parse(event['status'] as String?),
+        );
+
+      case 'cast_failed':
+        state = state.copyWith(
+          screenInfo: state.screenInfo.copyWith(isCasting: false),
+          errorMessage: '投屏启动失败：${event['reason'] ?? '未知原因'}，请重试',
+        );
+        _broadcastScreenInfo();
+        _server.broadcastControl(ProtocolMessage.hostNotice('主机投屏启动失败，请重试'));
+
       case 'cast_stopped':
+        _server.clearLastFrame();
         state = state.copyWith(
           screenInfo: state.screenInfo.copyWith(
             isCasting: false,
@@ -477,6 +552,7 @@ class HostSessionController extends Notifier<HostSessionState> {
       case 'privacy_changed':
         final bool paused = (event['isPrivacyPaused'] as bool?) ?? false;
         final String reason = (event['privacyReason'] as String?) ?? '';
+        if (paused) _server.clearLastFrame();
         state = state.copyWith(
           screenInfo: state.screenInfo.copyWith(
             isPrivacyPaused: paused,
@@ -578,7 +654,7 @@ class HostSessionController extends Notifier<HostSessionState> {
         await _triggerRemoteShutterWithCountdown(x, y, delaySec);
 
       case ProtocolMessage.typeOpenCamera:
-        await _castBridge.openSystemCamera();
+        await _handleOpenCameraRequest();
 
       case ProtocolMessage.typeSetStreamQuality:
         final StreamQualityPreset preset = StreamQualityPreset.values

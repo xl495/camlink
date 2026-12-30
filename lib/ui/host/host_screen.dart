@@ -338,7 +338,7 @@ class _HostScreenState extends ConsumerState<HostScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Text(
-                            '${info.qualityPreset.maxLongSide}P',
+                            '${info.qualityPreset.shortSide}P',
                             style: CamText.monoLg,
                           ),
                           Text(

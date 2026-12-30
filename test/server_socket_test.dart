@@ -274,6 +274,100 @@ void main() {
       await viewerSub.cancel();
     });
 
+    test('viewer clears the stale picture and reconnects by itself after the host comes back', () async {
+      final int port = await server.start(
+        sessionToken: 'tok12345',
+        hostName: 'Host',
+        preferredPort: 0,
+      );
+      final List<ViewerConnectionPhase> phases = <ViewerConnectionPhase>[];
+      final StreamSubscription<ViewerConnectionPhase> sub =
+          viewer.phaseStream.listen(phases.add);
+      await viewer.connect(
+        PairingPayload(
+          hostName: 'Host',
+          platform: 'Android',
+          ips: const <String>['127.0.0.1'],
+          port: port,
+          token: 'tok12345',
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      server.broadcastVideoFrame(Uint8List.fromList(<int>[1, 2, 3]));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(viewer.liveFrameNotifier.value, isNotNull);
+
+      await server.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(viewer.liveFrameNotifier.value, isNull);
+      expect(phases.last, ViewerConnectionPhase.reconnecting);
+
+      final int samePort = await server.start(
+        sessionToken: 'tok12345',
+        hostName: 'Host',
+        preferredPort: port,
+      );
+      expect(samePort, port);
+      for (int i = 0;
+          i < 80 && phases.last != ViewerConnectionPhase.connected;
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(phases.last, ViewerConnectionPhase.connected);
+      expect(server.connectedViewerCount, 1);
+
+      server.broadcastVideoFrame(Uint8List.fromList(<int>[4, 5, 6]));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(viewer.liveFrameNotifier.value, <int>[4, 5, 6]);
+      await sub.cancel();
+    });
+
+    test('leaving on purpose never triggers a reconnect', () async {
+      final int port = await server.start(
+        sessionToken: 'tok12345',
+        hostName: 'Host',
+        preferredPort: 0,
+      );
+      await viewer.connect(
+        PairingPayload(
+          hostName: 'Host',
+          platform: 'Android',
+          ips: const <String>['127.0.0.1'],
+          port: port,
+          token: 'tok12345',
+        ),
+      );
+      await viewer.disconnect();
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      expect(server.connectedViewerCount, 0);
+    });
+
+    test('explains a wrong session token instead of a raw socket error', () async {
+      final int port = await server.start(
+        sessionToken: 'tok12345',
+        hostName: 'Host',
+        preferredPort: 0,
+      );
+      await expectLater(
+        () => viewer.connect(
+          PairingPayload(
+            hostName: 'Host',
+            platform: 'Android',
+            ips: const <String>['127.0.0.1'],
+            port: port,
+            token: 'wrong',
+          ),
+        ),
+        throwsA(
+          isA<SocketException>().having(
+            (SocketException e) => e.message,
+            'message',
+            contains('验证码'),
+          ),
+        ),
+      );
+    });
+
     test('serves PC Web Monitor (/), Clean Webcam (/webcam), and live OBS multipart /mjpeg stream', () async {
       final int port = await server.start(
         sessionToken: 'pc8888',

@@ -311,6 +311,12 @@ class PcWebPortal {
   let mirrored = false, rotateDeg = 0;
   let dragStart = null;
   let pingTimer = null;
+  let everOpened = false, retryCount = 0, retryTimer = null, casting = true;
+
+  function showPlaceholder() {
+    liveImg.style.display = 'none';
+    placeholder.style.display = '';
+  }
 
   const liveImg = document.getElementById('liveImg');
   const placeholder = document.getElementById('placeholder');
@@ -356,11 +362,17 @@ class PcWebPortal {
     const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
     const q = '?token=' + encodeURIComponent(token);
 
-    if (wsCtrl) wsCtrl.close();
-    if (wsStream) wsStream.close();
+    clearTimeout(retryTimer);
+    const oldCtrl = wsCtrl, oldStream = wsStream;
+    wsCtrl = wsStream = null;
+    if (oldCtrl) oldCtrl.close();
+    if (oldStream) oldStream.close();
 
-    wsCtrl = new WebSocket(wsProto + location.host + '/ws/control' + q);
+    const ctrl = new WebSocket(wsProto + location.host + '/ws/control' + q);
+    wsCtrl = ctrl;
     wsCtrl.onopen = () => {
+      everOpened = true;
+      retryCount = 0;
       statusDot.classList.add('ok');
       statusText.textContent = '已连接主机';
       sendCmd('hello', { role: 'pc_web' });
@@ -372,8 +384,19 @@ class PcWebPortal {
       }, 2000);
     };
     wsCtrl.onclose = () => {
+      if (ctrl !== wsCtrl) return;
+      clearInterval(pingTimer);
       statusDot.classList.remove('ok');
-      statusText.textContent = '连接已断开';
+      showPlaceholder();
+      if (!everOpened || retryCount >= 10) {
+        everOpened = false;
+        statusText.textContent = '连接失败，请核对验证码';
+        document.getElementById('authModal').classList.add('show');
+        return;
+      }
+      retryCount++;
+      statusText.textContent = '连接已断开，正在重连...';
+      retryTimer = setTimeout(connect, Math.min(retryCount, 4) * 1000);
     };
     wsCtrl.onmessage = (ev) => {
       try {
@@ -382,8 +405,15 @@ class PcWebPortal {
           latestRtt = Math.max(1, Date.now() - msg.payload.t);
         } else if (msg.type === 'host_screen_info') {
           const info = msg.payload || {};
+          casting = info.isCasting !== false;
+          if (!casting) showPlaceholder();
           privacyOverlay.classList.toggle('show', !!info.isPrivacyPaused);
           if (info.privacyReason) privacyReason.textContent = info.privacyReason;
+        } else if (msg.type === 'host_notice' && msg.payload) {
+          statusText.textContent = msg.payload.text;
+          setTimeout(() => {
+            if (wsCtrl && wsCtrl.readyState === 1) statusText.textContent = '已连接主机';
+          }, 4000);
         } else if (msg.type === 'media_ready') {
           addSyncedPhoto(msg.payload);
         }
@@ -393,6 +423,8 @@ class PcWebPortal {
     wsStream = new WebSocket(wsProto + location.host + '/ws/stream' + q);
     wsStream.binaryType = 'blob';
     wsStream.onmessage = (ev) => {
+      ev.target.send('a');
+      if (!casting || ev.target !== wsStream) return;
       frameCount++;
       const url = URL.createObjectURL(ev.data);
       liveImg.onload = () => {
@@ -477,6 +509,7 @@ class PcWebPortal {
   function submitToken() {
     token = document.getElementById('tokenInput').value.trim();
     document.getElementById('authModal').classList.remove('show');
+    retryCount = 0;
     connect();
   }
 

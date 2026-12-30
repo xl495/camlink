@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -60,8 +61,9 @@ class ScreenCastService : Service() {
         @Volatile
         var whitelistedPackages: Set<String> = emptySet()
 
+        /** Capture size of the SHORT screen edge, so "1080P" really is 1080 px wide. */
         @Volatile
-        var targetLongSide: Int = 720
+        var targetShortSide: Int = 720
 
         @Volatile
         var jpegQuality: Int = 72
@@ -96,9 +98,10 @@ class ScreenCastService : Service() {
             activeService?.evaluateWhitelistState(CamLinkAccessibilityService.currentForegroundPackage)
         }
 
-        fun updateStreamQuality(maxLongSide: Int, quality: Int, targetFps: Int) {
-            val sizeChanged = targetLongSide != maxLongSide
-            targetLongSide = maxLongSide.coerceIn(360, 1280)
+        fun updateStreamQuality(shortSide: Int, quality: Int, targetFps: Int) {
+            val newShortSide = shortSide.coerceIn(360, 1440)
+            val sizeChanged = targetShortSide != newShortSide
+            targetShortSide = newShortSide
             jpegQuality = quality.coerceIn(40, 92)
             minFrameIntervalMs = (1000L / targetFps.coerceIn(10, 30)).coerceAtLeast(33L)
             if (sizeChanged) {
@@ -107,8 +110,14 @@ class ScreenCastService : Service() {
         }
 
         fun updateViewerCount(count: Int) {
+            val firstViewerJoined = viewerCount <= 0 && count > 0
             viewerCount = count
             activeService?.overlayManager?.updateStatus(isPrivacyPaused, count)
+            if (firstViewerJoined) {
+                // A static screen produces no new frames; give the stream socket a
+                // moment to attach, then force one so the Viewer is never left blank.
+                activeService?.requestFreshFrame(400L)
+            }
         }
 
         fun updateCleanWebcamMode(clean: Boolean) {
@@ -162,11 +171,16 @@ class ScreenCastService : Service() {
                     return START_NOT_STICKY
                 }
 
-                startForegroundServiceProperly()
-                startCasting(resultCode, resultData)
+                try {
+                    startForegroundServiceProperly()
+                    startCasting(resultCode, resultData)
+                } catch (e: Exception) {
+                    failCasting(e.message ?: e.javaClass.simpleName)
+                }
             }
         }
-        return START_STICKY
+        // A projection token cannot be reused, so a sticky restart could never resume casting.
+        return START_NOT_STICKY
     }
 
     private fun startForegroundServiceProperly() {
@@ -206,7 +220,7 @@ class ScreenCastService : Service() {
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = pm.getMediaProjection(resultCode, resultData)
         if (projection == null) {
-            stopSelf()
+            failCasting("系统未返回投屏授权")
             return
         }
         mediaProjection = projection
@@ -250,26 +264,44 @@ class ScreenCastService : Service() {
     }
 
     fun recreateVirtualDisplay() {
-        captureHandler?.post {
-            if (mediaProjection != null && isRunning) {
-                setupVirtualDisplay()
-            }
-        }
+        requestFreshFrame(0L)
     }
 
-    private fun setupVirtualDisplay() {
-        virtualDisplay?.release()
-        virtualDisplay = null
-        imageReader?.close()
-        imageReader = null
+    /** Re-attaches the capture surface, which also makes the system emit a new frame. */
+    fun requestFreshFrame(delayMs: Long) {
+        captureHandler?.postDelayed({
+            if (mediaProjection != null && isRunning) {
+                try {
+                    setupVirtualDisplay()
+                } catch (_: Exception) {
+                    // Keep streaming with the previous capture surface.
+                }
+            }
+        }, delayMs)
+    }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!isRunning) return
+        val (w, h, _) = getRealDisplayMetrics()
+        if (w == currentCaptureWidth && h == currentCaptureHeight) return
+        recreateVirtualDisplay()
+        emitEvent(mapOf("event" to "cast_resized", "screenWidth" to w, "screenHeight" to h))
+    }
+
+    /**
+     * Creates the VirtualDisplay once and afterwards only resizes it. Android 14+
+     * throws SecurityException if createVirtualDisplay() is called twice on the
+     * same MediaProjection.
+     */
+    private fun setupVirtualDisplay() {
         val (rawW, rawH, densityDpi) = getRealDisplayMetrics()
         currentCaptureWidth = rawW
         currentCaptureHeight = rawH
 
-        val maxSide = maxOf(rawW, rawH).coerceAtLeast(1)
-        val scale = if (maxSide > targetLongSide) {
-            targetLongSide.toFloat() / maxSide.toFloat()
+        val minSide = minOf(rawW, rawH).coerceAtLeast(1)
+        val scale = if (minSide > targetShortSide) {
+            targetShortSide.toFloat() / minSide.toFloat()
         } else {
             1.0f
         }
@@ -277,7 +309,6 @@ class ScreenCastService : Service() {
         val capH = ((rawH * scale).toInt() and 1.inv()).coerceAtLeast(160)
 
         val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
-        imageReader = reader
 
         reader.setOnImageAvailableListener({ r ->
             val image = try {
@@ -338,16 +369,36 @@ class ScreenCastService : Service() {
             }
         }, captureHandler)
 
-        virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "CamLinkVirtualDisplay",
-            capW,
-            capH,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            captureHandler
-        )
+        val previousReader = imageReader
+        val existingDisplay = virtualDisplay
+        try {
+            if (existingDisplay == null) {
+                virtualDisplay = mediaProjection?.createVirtualDisplay(
+                    "CamLinkVirtualDisplay",
+                    capW,
+                    capH,
+                    densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.surface,
+                    null,
+                    captureHandler
+                )
+            } else {
+                existingDisplay.resize(capW, capH, densityDpi)
+                existingDisplay.surface = reader.surface
+            }
+        } catch (e: Exception) {
+            reader.close()
+            throw e
+        }
+        imageReader = reader
+        previousReader?.close()
+    }
+
+    private fun failCasting(reason: String) {
+        stopCasting()
+        emitEvent(mapOf("event" to "cast_failed", "reason" to reason))
+        stopSelf()
     }
 
     fun evaluateWhitelistState(foregroundPkg: String) {
@@ -380,6 +431,9 @@ class ScreenCastService : Service() {
                     "foregroundPackage" to foregroundPkg
                 )
             )
+            if (!paused) {
+                requestFreshFrame(0L)
+            }
         }
     }
 
@@ -488,7 +542,7 @@ class ScreenCastService : Service() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val densityDpi = resources.displayMetrics.densityDpi
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
+            val bounds = wm.maximumWindowMetrics.bounds
             Triple(bounds.width(), bounds.height(), densityDpi)
         } else {
             val dm = DisplayMetrics()
@@ -507,8 +561,12 @@ class ScreenCastService : Service() {
     private fun stopProjectionOnly() {
         virtualDisplay?.release()
         virtualDisplay = null
-        imageReader?.close()
+        // Close on the capture thread so a frame that is still being encoded finishes first.
+        val reader = imageReader
         imageReader = null
+        if (reader != null && captureHandler?.post { reader.close() } != true) {
+            reader.close()
+        }
         try {
             mediaProjection?.stop()
         } catch (_: Exception) {
