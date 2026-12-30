@@ -114,6 +114,7 @@ class PcWebPortal {
     max-height: calc(100vh - 100px);
     object-fit: contain;
     cursor: crosshair;
+    touch-action: none;
   }
   #liveImg.mirrored { transform: scaleX(-1); }
   #placeholder {
@@ -231,7 +232,7 @@ class PcWebPortal {
       <div id="placeholder">
         正在等待安卓主机画面...<br/>
         请在手机端点击<b>「开启投屏并打开系统原相机」</b><br/>
-        <span style="font-size:12px;color:#ffd60a">鼠标直接点击或拖拽画面即可遥控主机原相机</span>
+        <span style="font-size:12px;color:#ffd60a">鼠标直接点击、拖动或长按画面即可操控主机屏幕</span>
       </div>
       <img id="liveImg" style="display:none" alt="CamLink Live View" draggable="false" />
       <div id="privacyOverlay">
@@ -259,11 +260,16 @@ class PcWebPortal {
 
     <div class="card">
       <h3>🎬 鼠标遥控与快门测试</h3>
-      <p class="hint">直接用鼠标点击左侧画面即可对焦、切镜头或点按钮；也可点击下方快捷控制：</p>
+      <p class="hint">鼠标在左侧画面上点击、拖动、长按，和在手机上操作一样：</p>
       <div class="row" style="margin-bottom:8px">
         <button class="btn gold" onclick="sendCmd('cmd_remote_shutter', {x:0.5, y:0.87, delaySec:0})">📸 立即快门</button>
         <button class="btn" onclick="sendCmd('cmd_remote_shutter', {x:0.5, y:0.87, delaySec:3})">⏱️ 3秒倒计时</button>
         <button class="btn" onclick="sendCmd('cmd_open_camera', {})">打开原相机</button>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn" onclick="sendCmd('cmd_global_action', {action:'back'})">返回</button>
+        <button class="btn app-key" style="display:none" onclick="sendCmd('cmd_global_action', {action:'home'})">桌面</button>
+        <button class="btn app-key" style="display:none" onclick="sendCmd('cmd_global_action', {action:'recents'})">最近任务</button>
       </div>
       <div class="row">
         <button class="btn" onclick="setQuality('fast540p')">极速 540P</button>
@@ -309,7 +315,6 @@ class PcWebPortal {
   let wsCtrl = null, wsStream = null;
   let frameCount = 0, lastBlobUrl = null;
   let mirrored = false, rotateDeg = 0;
-  let dragStart = null;
   let pingTimer = null;
   let everOpened = false, retryCount = 0, retryTimer = null, casting = true;
 
@@ -407,6 +412,9 @@ class PcWebPortal {
           const info = msg.payload || {};
           casting = info.isCasting !== false;
           if (!casting) showPlaceholder();
+          document.querySelectorAll('.app-key').forEach((b) => {
+            b.style.display = info.whitelistEnabled === false ? '' : 'none';
+          });
           privacyOverlay.classList.toggle('show', !!info.isPrivacyPaused);
           if (info.privacyReason) privacyReason.textContent = info.privacyReason;
         } else if (msg.type === 'host_notice' && msg.payload) {
@@ -450,38 +458,69 @@ class PcWebPortal {
   function setQuality(preset) { sendCmd('cmd_set_stream_quality', { preset }); }
   function sendNudge(nudge) { sendCmd('direction_nudge', { nudge }); }
 
+  // Undo the on-page mirror and rotation to get the point on the phone screen.
   function getNormPoint(ev) {
     const rect = liveImg.getBoundingClientRect();
-    let nx = (ev.clientX - rect.left) / rect.width;
-    let ny = (ev.clientY - rect.top) / rect.height;
-    if (mirrored) nx = 1 - nx;
-    return { x: Math.max(0.01, Math.min(0.99, nx)), y: Math.max(0.01, Math.min(0.99, ny)) };
+    let u = (ev.clientX - rect.left) / rect.width;
+    const v = (ev.clientY - rect.top) / rect.height;
+    if (mirrored) u = 1 - u;
+    const p = rotateDeg === 90 ? [v, 1 - u]
+      : rotateDeg === 180 ? [1 - u, 1 - v]
+      : rotateDeg === 270 ? [1 - v, u]
+      : [u, v];
+    return p.map((n) => Math.max(0.01, Math.min(0.99, n)));
+  }
+
+  // Live fingers: [id, action (0 down, 1 move, 2 up, 3 keep-alive), x, y]
+  let nextTouchId = Math.floor(Math.random() * 1048576) * 1024;
+  const touches = new Map();
+  let touchQueue = [], touchTimer = null;
+
+  function flushTouch() {
+    clearTimeout(touchTimer);
+    touchTimer = null;
+    if (touchQueue.length) sendCmd('cmd_touch', { events: touchQueue });
+    touchQueue = [];
+  }
+
+  function endTouch(ev) {
+    const t = touches.get(ev.pointerId);
+    if (!t) return;
+    touches.delete(ev.pointerId);
+    touchQueue.push([t.id, 2, ...(ev.type === 'pointerup' ? getNormPoint(ev) : t.pt)]);
+    flushTouch();
   }
 
   liveImg.addEventListener('pointerdown', (ev) => {
-    dragStart = { pt: getNormPoint(ev), cx: ev.clientX, cy: ev.clientY };
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    liveImg.setPointerCapture(ev.pointerId);
+    const t = { id: nextTouchId++, pt: getNormPoint(ev) };
+    touches.set(ev.pointerId, t);
+    touchQueue.push([t.id, 0, ...t.pt]);
+    flushTouch();
+    const rect = screenWrap.getBoundingClientRect();
+    const ring = document.createElement('div');
+    ring.className = 'tap-ring';
+    ring.style.left = (ev.clientX - rect.left) + 'px';
+    ring.style.top = (ev.clientY - rect.top) + 'px';
+    screenWrap.appendChild(ring);
+    setTimeout(() => ring.remove(), 700);
   });
-  liveImg.addEventListener('pointerup', (ev) => {
-    if (!dragStart) return;
-    const endPt = getNormPoint(ev);
-    const dist = Math.hypot(endPt.x - dragStart.pt.x, endPt.y - dragStart.pt.y);
-    if (dist < 0.03) {
-      sendCmd('cmd_remote_tap', { x: endPt.x, y: endPt.y });
-      const rect = screenWrap.getBoundingClientRect();
-      const ring = document.createElement('div');
-      ring.className = 'tap-ring';
-      ring.style.left = (ev.clientX - rect.left) + 'px';
-      ring.style.top = (ev.clientY - rect.top) + 'px';
-      screenWrap.appendChild(ring);
-      setTimeout(() => ring.remove(), 700);
-    } else {
-      sendCmd('cmd_remote_swipe', {
-        x1: dragStart.pt.x, y1: dragStart.pt.y,
-        x2: endPt.x, y2: endPt.y, durationMs: 260
-      });
-    }
-    dragStart = null;
+  liveImg.addEventListener('pointermove', (ev) => {
+    const t = touches.get(ev.pointerId);
+    if (!t) return;
+    t.pt = getNormPoint(ev);
+    touchQueue.push([t.id, 1, ...t.pt]);
+    if (!touchTimer) touchTimer = setTimeout(flushTouch, 24);
   });
+  liveImg.addEventListener('pointerup', endTouch);
+  liveImg.addEventListener('pointercancel', endTouch);
+  liveImg.addEventListener('lostpointercapture', endTouch);
+  setInterval(() => {
+    touches.forEach((t) => touchQueue.push([t.id, 3, ...t.pt]));
+    flushTouch();
+  }, 500);
 
   let totalShots = 0;
   function addSyncedPhoto(item) {

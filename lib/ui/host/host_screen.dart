@@ -83,6 +83,51 @@ class _HostScreenState extends ConsumerState<HostScreen>
     );
   }
 
+  /// The whitelist can only see which app is open through accessibility, so
+  /// casting without it must be a deliberate choice.
+  Future<void> _startCast(
+    HostScreenInfo info,
+    HostSessionController controller,
+  ) async {
+    if (!info.whitelistEnabled || info.accessibilityEnabled) {
+      await controller.startScreenCast(allowUnprotected: false);
+      return;
+    }
+    final bool? castAnyway = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        backgroundColor: CamColors.surface2,
+        title: const Text('白名单还没有生效', style: CamText.title),
+        content: const Text(
+          '没有开启无障碍服务，CamLink 看不到你切换到了哪个应用。\n\n'
+          '现在投屏的话，微信、通知等所有内容副机都能看到，副机也不能操控屏幕。',
+          style: CamText.caption,
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: TextButton.styleFrom(foregroundColor: CamColors.text2),
+            child: const Text('仍然投屏'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            style: FilledButton.styleFrom(
+              backgroundColor: CamColors.amber,
+              foregroundColor: CamColors.onAmber,
+            ),
+            child: const Text('去开启'),
+          ),
+        ],
+      ),
+    );
+    if (castAnyway == null) return;
+    if (castAnyway) {
+      await controller.startScreenCast(allowUnprotected: true);
+    } else {
+      await controller.openAccessibilitySettings();
+    }
+  }
+
   Future<void> _copyWithFeedback(String key, String url) async {
     if (url.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: url));
@@ -266,7 +311,8 @@ class _HostScreenState extends ConsumerState<HostScreen>
                 const Text('投屏未开启', style: CamText.title),
                 const SizedBox(height: 4),
                 const Text(
-                  '开启后自动打开系统原相机，副机即可看到取景画面',
+                  '开启后自动打开系统原相机，副机能看到并操控这块屏幕。'
+                  '弹出的消息横幅也会被看到，建议先开勿扰模式。',
                   style: CamText.caption,
                 ),
                 const SizedBox(height: 16),
@@ -281,8 +327,7 @@ class _HostScreenState extends ConsumerState<HostScreen>
                         borderRadius: CamRadius.md,
                       ),
                     ),
-                    onPressed: () =>
-                        controller.startScreenCast(openCamera: true),
+                    onPressed: () => unawaited(_startCast(info, controller)),
                     icon: const Icon(Icons.play_arrow_rounded, size: 22),
                     label: const Text(
                       '开启投屏并打开系统原相机',
@@ -436,6 +481,7 @@ class _HostScreenState extends ConsumerState<HostScreen>
         .map((a) => a.label)
         .take(5)
         .toList();
+    final bool notWorking = info.whitelistEnabled && !info.accessibilityEnabled;
 
     return CamCard(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
@@ -446,15 +492,28 @@ class _HostScreenState extends ConsumerState<HostScreen>
             children: <Widget>[
               _iconTile(
                 Icons.shield_outlined,
-                color: info.whitelistEnabled ? CamColors.green : CamColors.text3,
+                color: notWorking
+                    ? CamColors.amber
+                    : info.whitelistEnabled
+                        ? CamColors.green
+                        : CamColors.text3,
               ),
               const SizedBox(width: 12),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text('仅白名单应用允许投屏', style: CamText.title),
-                    Text('切出自动黑屏防泄密', style: CamText.caption),
+                    const Text('仅白名单应用允许投屏', style: CamText.title),
+                    Text(
+                      notWorking
+                          ? '未生效：需要开启无障碍服务'
+                          : info.whitelistEnabled
+                              ? '切到其他应用时自动隐藏画面'
+                              : '已关闭：副机能看到并操控所有内容',
+                      style: notWorking
+                          ? CamText.caption.copyWith(color: CamColors.amber)
+                          : CamText.caption,
+                    ),
                   ],
                 ),
               ),
@@ -466,6 +525,32 @@ class _HostScreenState extends ConsumerState<HostScreen>
               ),
             ],
           ),
+          if (notWorking) ...<Widget>[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 44,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: CamColors.amber,
+                  side: BorderSide(
+                    color: CamColors.amber.withValues(alpha: 0.45),
+                  ),
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: CamRadius.md,
+                  ),
+                ),
+                onPressed: controller.openAccessibilitySettings,
+                child: const Text('去开启无障碍服务'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '如果开关是灰色的：打开系统设置里的 CamLink 应用信息，'
+              '点右上角菜单，选「允许受限制的设置」。',
+              style: CamText.caption,
+            ),
+          ],
           AnimatedOpacity(
             opacity: info.whitelistEnabled ? 1.0 : 0.38,
             duration: CamMotion.base,

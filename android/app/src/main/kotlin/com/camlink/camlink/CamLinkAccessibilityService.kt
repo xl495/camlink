@@ -3,20 +3,25 @@ package com.camlink.camlink
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 
 /**
  * Dual-purpose AccessibilityService for Android-to-Android Native Camera Casting:
- * 1. Real-time foreground package tracking (`TYPE_WINDOW_STATE_CHANGED`) so the
+ * 1. Real-time tracking of the apps visible on screen so the
  *    App Whitelist Privacy Shield immediately pauses screen casting & blocks
  *    remote taps whenever the Host switches away from whitelisted camera apps.
- * 2. Smooth remote finger tap (`performTap`) and swipe (`performSwipe`) gesture
- *    injection so the Viewer can operate ANY button or focus point inside the
- *    Host phone's native OEM Camera app.
+ * 2. Live multi-finger remote touch ([RemoteTouchInjector]) plus one-shot taps and
+ *    swipes, so the Viewer can operate whatever the Host is sharing.
  */
 class CamLinkAccessibilityService : AccessibilityService() {
 
@@ -27,30 +32,117 @@ class CamLinkAccessibilityService : AccessibilityService() {
         @Volatile
         var currentForegroundPackage: String = ""
 
+        /** Every app the user can currently see, including split screen and pop-up windows. */
+        @Volatile
+        var visiblePackages: Set<String> = emptySet()
+
         @Volatile
         var onForegroundAppChanged: ((String) -> Unit)? = null
+
+        @Volatile
+        var onEnabledChanged: ((Boolean) -> Unit)? = null
+
+        const val SYSTEM_UI = "com.android.systemui"
 
         fun isEnabled(): Boolean = instance != null
     }
 
+    private val handler = Handler(Looper.getMainLooper())
+    private val recheck = Runnable { refreshForeground(null) }
+
+    val touchInjector by lazy { RemoteTouchInjector(this) { getRealScreenSize() } }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        refreshForeground(null)
+        handler.postDelayed(recheck, 350L)
+        onEnabledChanged?.invoke(true)
+        onForegroundAppChanged?.invoke(currentForegroundPackage)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val pkg = event.packageName?.toString() ?: return
-            if (pkg.isBlank()) return
+        val eventPackage = when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> event.packageName?.toString()
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> null
+            else -> return
+        }
+        refreshForeground(eventPackage)
+        // Window lists are briefly wrong during transitions; look again once settled.
+        handler.removeCallbacks(recheck)
+        handler.postDelayed(recheck, 350L)
+    }
 
-            // Ignore system input methods or transient Android system dialogs if empty;
-            // DO track systemui/launcher/messaging apps so privacy shield triggers immediately!
-            if (pkg != currentForegroundPackage) {
-                currentForegroundPackage = pkg
-                onForegroundAppChanged?.invoke(pkg)
+    /**
+     * Reads the real window list instead of trusting the last event, so closing
+     * the notification shade or the volume panel restores the camera, while an
+     * expanded shade still counts as private content.
+     */
+    private fun refreshForeground(eventPackage: String?) {
+        val (screenW, screenH) = getRealScreenSize()
+        val seen = LinkedHashSet<String>()
+        var primary: String? = null
+        var primaryIsActive = false
+        val bounds = Rect()
+
+        val currentWindows = try {
+            windows
+        } catch (_: Exception) {
+            emptyList<AccessibilityWindowInfo>()
+        }
+        for (window in currentWindows) {
+            val pkg = window.root?.packageName?.toString()
+            when (window.type) {
+                AccessibilityWindowInfo.TYPE_APPLICATION -> {
+                    if (pkg.isNullOrBlank()) continue
+                    seen.add(pkg)
+                    if (primary == null || (window.isActive && !primaryIsActive)) {
+                        primary = pkg
+                        primaryIsActive = window.isActive
+                    }
+                }
+                AccessibilityWindowInfo.TYPE_SYSTEM -> {
+                    window.getBoundsInScreen(bounds)
+                    if (window.isFocused &&
+                        bounds.width() >= screenW / 2 &&
+                        bounds.height() >= screenH / 2
+                    ) {
+                        seen.add(pkg ?: SYSTEM_UI)
+                    }
+                }
             }
         }
+
+        if (primary == null) {
+            primary = eventPackage?.takeIf { it.isNotBlank() } ?: currentForegroundPackage
+            if (primary.isNotBlank()) seen.add(primary)
+        }
+        // Some launchers keep a window listed underneath the app in front.
+        val launcher = homePackage
+        if (launcher != null && primary != launcher) seen.remove(launcher)
+
+        if (primary != currentForegroundPackage || seen != visiblePackages) {
+            currentForegroundPackage = primary
+            visiblePackages = seen
+            onForegroundAppChanged?.invoke(primary)
+        }
+    }
+
+    private val homePackage: String? by lazy {
+        packageManager.resolveActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            PackageManager.MATCH_DEFAULT_ONLY
+        )?.activityInfo?.packageName
+    }
+
+    private fun handleDisconnected() {
+        if (instance == null) return
+        instance = null
+        handler.removeCallbacks(recheck)
+        visiblePackages = emptySet()
+        currentForegroundPackage = ""
+        onEnabledChanged?.invoke(false)
     }
 
     override fun onInterrupt() {
@@ -58,12 +150,12 @@ class CamLinkAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        instance = null
+        handleDisconnected()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        instance = null
+        handleDisconnected()
         super.onDestroy()
     }
 
@@ -111,7 +203,7 @@ class CamLinkAccessibilityService : AccessibilityService() {
     private fun getRealScreenSize(): Pair<Int, Int> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
+            val bounds = wm.maximumWindowMetrics.bounds
             Pair(bounds.width(), bounds.height())
         } else {
             val dm = DisplayMetrics()

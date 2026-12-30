@@ -11,6 +11,7 @@ import '../models/pairing_payload.dart';
 import '../models/protocol_message.dart';
 import '../services/hotspot_bridge.dart';
 import '../services/mdns_discovery_service.dart';
+import '../services/remote_touch_sender.dart';
 import '../services/viewer_client_service.dart';
 
 enum ViewerInteractionMode {
@@ -116,6 +117,12 @@ class ViewerSessionState {
   /// Connected AND the Host is really casting (being connected is not enough).
   bool get isReceivingCast => isConnected && hostScreenInfo.isCasting;
 
+  /// Fingers on the mirrored picture go straight to the Host's screen.
+  bool get canControlHost =>
+      isReceivingCast &&
+      !hostScreenInfo.isPrivacyPaused &&
+      hostScreenInfo.accessibilityEnabled;
+
   ViewerSessionState copyWith({
     ViewerConnectionPhase? phase,
     List<PairingPayload>? discoveredHosts,
@@ -168,6 +175,7 @@ final NotifierProvider<ViewerSessionController, ViewerSessionState>
 
 class ViewerSessionController extends Notifier<ViewerSessionState> {
   final ViewerClientService clientService = ViewerClientService();
+  late final RemoteTouchSender _touch = RemoteTouchSender(clientService.send);
   final MdnsDiscoveryService _mdns = MdnsDiscoveryService();
   final HotspotBridge _hotspot = HotspotBridge();
   final Uuid _uuid = const Uuid();
@@ -197,6 +205,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
 
     _phaseSub = clientService.phaseStream.listen((ViewerConnectionPhase phase) {
       if (!_disposed) {
+        if (phase != ViewerConnectionPhase.connected) _touch.releaseAll();
         state = state.copyWith(
           phase: phase,
           countdownRemaining:
@@ -312,6 +321,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
       case ProtocolMessage.typeHostScreenInfo:
         final HostScreenInfo info = HostScreenInfo.fromJson(msg.payload);
         state = state.copyWith(hostScreenInfo: info);
+        if (!state.canControlHost) _touch.releaseAll();
         if (!info.isCasting) {
           clientService.clearLiveFrame();
         }
@@ -399,6 +409,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
 
   void setInteractionMode(ViewerInteractionMode mode) {
     HapticFeedback.selectionClick();
+    _touch.releaseAll();
     state = state.copyWith(interactionMode: mode);
     if (mode == ViewerInteractionMode.pinShutter) {
       _showBriefBanner('🎯 请点击画面中主机原相机的「快门按钮」完成定位');
@@ -429,14 +440,19 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     }
 
     if (!state.hostScreenInfo.accessibilityEnabled) {
-      _showBriefBanner('💡 请在主机开启「无障碍遥控权限」即可直接点按操作原相机');
+      _showBriefBanner('💡 请在主机开启「无障碍遥控权限」后，这里就能直接操控主机屏幕');
       return;
     }
 
-    HapticFeedback.selectionClick();
-    state = state.copyWith(lastTapFeedbackPoint: clamped);
-    clientService.send(ProtocolMessage.remoteTap(clamped.dx, clamped.dy));
+  }
 
+  // --- Live remote touch ---
+
+  void touchDown(int pointer, Offset point) {
+    if (!state.canControlHost) return;
+    if (!_touch.hasActiveFingers) HapticFeedback.selectionClick();
+    _touch.down(pointer, point);
+    state = state.copyWith(lastTapFeedbackPoint: point);
     _tapClearTimer?.cancel();
     _tapClearTimer = Timer(const Duration(milliseconds: 900), () {
       if (!_disposed) {
@@ -445,25 +461,19 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
     });
   }
 
-  void handleRemoteSwipe(Offset startNorm, Offset endNorm) {
+  void touchMove(int pointer, Offset point) => _touch.move(pointer, point);
+
+  void touchUp(int pointer, [Offset? point]) => _touch.up(pointer, point);
+
+  /// [action] is `back`, `home` or `recents`.
+  void sendGlobalAction(String action) {
     if (!state.isReceivingCast) return;
-    if (state.hostScreenInfo.isPrivacyPaused) {
-      _showBriefBanner('🔒 主机处于非白名单隐私保护中，远程触控已自动锁定');
-      return;
-    }
     if (!state.hostScreenInfo.accessibilityEnabled) {
-      _showBriefBanner('💡 请在主机开启「无障碍遥控权限」即可滑动切换原相机模式');
+      _showBriefBanner('💡 请在主机开启「无障碍遥控权限」后再操作');
       return;
     }
     HapticFeedback.selectionClick();
-    clientService.send(
-      ProtocolMessage.remoteSwipe(
-        x1: startNorm.dx,
-        y1: startNorm.dy,
-        x2: endNorm.dx,
-        y2: endNorm.dy,
-      ),
-    );
+    clientService.send(ProtocolMessage.globalAction(action));
   }
 
   void setShutterDelay(int seconds) {
@@ -624,6 +634,7 @@ class ViewerSessionController extends Notifier<ViewerSessionState> {
 
   void _cleanup() {
     _disposed = true;
+    _touch.dispose();
     _tapClearTimer?.cancel();
     _bannerClearTimer?.cancel();
     _mdnsSub?.cancel();

@@ -22,8 +22,6 @@ class ViewerMonitorScreen extends ConsumerStatefulWidget {
 }
 
 class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
-  Offset? _swipeStartNorm;
-  Offset? _swipeLastNorm;
   Offset? _draftShutterPoint;
   String? _sentCueName;
   bool _showDelayPopup = false;
@@ -113,7 +111,9 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
   ) {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints box) {
-        final double railHeight = _railCollapsed ? 64 : 212;
+        final bool showAppKeys = _canLeaveApp(state) && box.maxHeight >= 380;
+        final double railHeight =
+            _railCollapsed ? 64 : (showAppKeys ? 356 : 260);
         final double freeHeight =
             (box.maxHeight - railHeight).clamp(0.0, double.infinity);
         return Stack(
@@ -132,7 +132,12 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                             .clamp(0.0, 1.0);
                   });
                 },
-                child: _buildImmersiveRail(state, controller, railHeight),
+                child: _buildImmersiveRail(
+                  state,
+                  controller,
+                  railHeight,
+                  showAppKeys: showAppKeys,
+                ),
               ),
             ),
           ],
@@ -141,12 +146,53 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
     );
   }
 
+  /// Home and Recents leave the shared app, so they only exist when the Host
+  /// shares everything instead of a whitelist.
+  bool _canLeaveApp(ViewerSessionState state) =>
+      state.isReceivingCast && !state.hostScreenInfo.whitelistEnabled;
+
+  /// System navigation next to the picture: gesture-navigation phones have no
+  /// visible back button to tap in the mirrored frame.
+  Widget _buildSystemKeys(
+    ViewerSessionState state,
+    ViewerSessionController controller,
+  ) {
+    Widget key(IconData icon, String label, String action) => Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: CamHudGlass(
+            width: 44,
+            height: 44,
+            borderRadius: 22,
+            padding: EdgeInsets.zero,
+            onTap: () => controller.sendGlobalAction(action),
+            child: Icon(
+              icon,
+              size: 20,
+              color: CamColors.text,
+              semanticLabel: label,
+            ),
+          ),
+        );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (_canLeaveApp(state)) ...<Widget>[
+          key(Icons.layers_outlined, '主机最近任务', 'recents'),
+          key(Icons.home_outlined, '主机回到桌面', 'home'),
+        ],
+        key(Icons.arrow_back_rounded, '主机返回', 'back'),
+      ],
+    );
+  }
+
   /// Compact draggable rail so the mirrored picture can own the whole screen.
   Widget _buildImmersiveRail(
     ViewerSessionState state,
     ViewerSessionController controller,
-    double height,
-  ) {
+    double height, {
+    required bool showAppKeys,
+  }) {
     final BoxDecoration decoration = BoxDecoration(
       color: const Color(0xB8141820),
       borderRadius: _railCollapsed
@@ -224,6 +270,23 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
               ),
             ),
           ),
+          if (showAppKeys) ...<Widget>[
+            IconButton(
+              tooltip: '主机最近任务',
+              onPressed: () => controller.sendGlobalAction('recents'),
+              icon: const Icon(Icons.layers_outlined, color: CamColors.text),
+            ),
+            IconButton(
+              tooltip: '主机回到桌面',
+              onPressed: () => controller.sendGlobalAction('home'),
+              icon: const Icon(Icons.home_outlined, color: CamColors.text),
+            ),
+          ],
+          IconButton(
+            tooltip: '主机返回',
+            onPressed: () => controller.sendGlobalAction('back'),
+            icon: const Icon(Icons.arrow_back_rounded, color: CamColors.text),
+          ),
           IconButton(
             tooltip: '九宫格',
             onPressed: controller.toggleGrid,
@@ -257,8 +320,19 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
               children: <Widget>[
                 _buildFloatingHudBar(state, controller),
                 Expanded(
-                  child: Center(
-                    child: _buildMirroredScreenArea(state, controller),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      Center(
+                        child: _buildMirroredScreenArea(state, controller),
+                      ),
+                      if (state.isReceivingCast)
+                        Positioned(
+                          right: 12,
+                          bottom: 8,
+                          child: _buildSystemKeys(state, controller),
+                        ),
+                    ],
                   ),
                 ),
                 _buildThreeTierDock(state, controller),
@@ -607,13 +681,31 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                 );
               }
 
-              return GestureDetector(
+              // In touch mode every finger is forwarded as it moves, so drags,
+              // long presses and pinches reach the Host unchanged.
+              final bool liveTouch = state.canControlHost &&
+                  state.interactionMode == ViewerInteractionMode.remoteTouch;
+
+              return Listener(
+                onPointerDown: (PointerDownEvent e) {
+                  if (liveTouch) {
+                    controller.touchDown(e.pointer, normalize(e.localPosition));
+                  }
+                },
+                onPointerMove: (PointerMoveEvent e) =>
+                    controller.touchMove(e.pointer, normalize(e.localPosition)),
+                onPointerUp: (PointerUpEvent e) =>
+                    controller.touchUp(e.pointer, normalize(e.localPosition)),
+                onPointerCancel: (PointerCancelEvent e) =>
+                    controller.touchUp(e.pointer),
+                child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTapUp: (TapUpDetails details) {
                   final Offset pt = normalize(details.localPosition);
                   if (isCalibrating) {
                     setState(() => _draftShutterPoint = pt);
-                  } else if (!isDrawing) {
+                  } else if (!isDrawing && !liveTouch) {
+                    // Explains why remote control is unavailable right now.
                     controller.handleScreenTap(pt);
                   }
                 },
@@ -623,10 +715,6 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                     setState(() => _draftShutterPoint = pt);
                   } else if (isDrawing) {
                     controller.startDrawingStroke(pt);
-                  } else if (state.interactionMode ==
-                      ViewerInteractionMode.remoteTouch) {
-                    _swipeStartNorm = pt;
-                    _swipeLastNorm = pt;
                   }
                 },
                 onPanUpdate: (DragUpdateDetails details) {
@@ -635,25 +723,11 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                     setState(() => _draftShutterPoint = pt);
                   } else if (isDrawing) {
                     controller.updateDrawingStroke(pt);
-                  } else if (_swipeStartNorm != null) {
-                    _swipeLastNorm = pt;
                   }
                 },
                 onPanEnd: (_) {
                   if (isDrawing) {
                     controller.finishDrawingStroke();
-                  } else if (_swipeStartNorm != null &&
-                      _swipeLastNorm != null) {
-                    final double dist =
-                        (_swipeLastNorm! - _swipeStartNorm!).distance;
-                    if (dist >= 0.04) {
-                      controller.handleRemoteSwipe(
-                        _swipeStartNorm!,
-                        _swipeLastNorm!,
-                      );
-                    }
-                    _swipeStartNorm = null;
-                    _swipeLastNorm = null;
                   }
                 },
                 child: Stack(
@@ -863,6 +937,7 @@ class _ViewerMonitorScreenState extends ConsumerState<ViewerMonitorScreen> {
                         ),
                       ),
                   ],
+                ),
                 ),
               );
             },

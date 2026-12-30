@@ -156,12 +156,18 @@ class ScreenCastBridge {
     );
   }
 
-  Future<bool> startScreenCast({bool openCamera = true}) async {
+  Future<bool> startScreenCast({
+    bool openCamera = true,
+    bool allowUnprotected = false,
+  }) async {
     if (!Platform.isAndroid) return false;
     await Permission.notification.request();
     final bool? ok = await _methodChannel.invokeMethod<bool>(
       'startScreenCast',
-      <String, dynamic>{'openCamera': openCamera},
+      <String, dynamic>{
+        'openCamera': openCamera,
+        'allowUnprotected': allowUnprotected,
+      },
     );
     return ok ?? false;
   }
@@ -212,6 +218,24 @@ class ScreenCastBridge {
       'setCleanWebcamMode',
       <String, dynamic>{'clean': clean},
     );
+  }
+
+  Future<bool> injectTouch(List<dynamic> events) async {
+    if (!Platform.isAndroid) return false;
+    final bool? ok = await _methodChannel.invokeMethod<bool>(
+      'injectTouch',
+      <String, dynamic>{'events': events},
+    );
+    return ok ?? false;
+  }
+
+  Future<bool> performGlobalAction(String action) async {
+    if (!Platform.isAndroid) return false;
+    final bool? ok = await _methodChannel.invokeMethod<bool>(
+      'performGlobalAction',
+      <String, dynamic>{'action': action},
+    );
+    return ok ?? false;
   }
 
   Future<bool> injectRemoteTap(double normX, double normY) async {

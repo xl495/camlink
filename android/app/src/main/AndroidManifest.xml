@@ -96,6 +96,10 @@
     <!-- Package visibility queries for discovering OEM Camera & Whitelist Apps -->
     <queries>
         <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
         <intent>

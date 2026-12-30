@@ -1,5 +1,6 @@
 package com.camlink.camlink
 
+import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
@@ -173,6 +174,8 @@ class MainActivity : FlutterActivity() {
 
             "startScreenCast" -> {
                 autoOpenCameraAfterCast = call.argument<Boolean>("openCamera") ?: true
+                ScreenCastService.allowUnprotected =
+                    call.argument<Boolean>("allowUnprotected") ?: false
                 if (ScreenCastService.isRunning) {
                     if (autoOpenCameraAfterCast) {
                         openSystemCamera(null)
@@ -236,6 +239,45 @@ class MainActivity : FlutterActivity() {
                 val clean = call.argument<Boolean>("clean") ?: false
                 ScreenCastService.updateCleanWebcamMode(clean)
                 result.success(null)
+            }
+
+            "injectTouch" -> {
+                val service = CamLinkAccessibilityService.instance
+                if (service == null || !ScreenCastService.isRunning || ScreenCastService.isPrivacyPaused) {
+                    result.success(false)
+                    return
+                }
+                val events = (call.argument<List<*>>("events") ?: emptyList<Any?>())
+                    .mapNotNull { (it as? List<*>)?.filterIsInstance<Number>() }
+                    .filter { it.size >= 4 }
+                events.lastOrNull { it[1].toInt() == RemoteTouchInjector.ACTION_DOWN }?.let {
+                    ScreenCastService.activeService?.overlayManager
+                        ?.showRemoteTapFeedback(it[2].toFloat(), it[3].toFloat())
+                }
+                service.touchInjector.handle(events)
+                result.success(true)
+            }
+
+            "performGlobalAction" -> {
+                val action = when (call.argument<String>("action")) {
+                    "back" -> AccessibilityService.GLOBAL_ACTION_BACK
+                    // Leaving the shared app only makes sense when everything is shared.
+                    "home" -> AccessibilityService.GLOBAL_ACTION_HOME
+                        .takeIf { !ScreenCastService.whitelistEnabled }
+                    "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS
+                        .takeIf { !ScreenCastService.whitelistEnabled }
+                    else -> null
+                }
+                val service = CamLinkAccessibilityService.instance
+                // A remote swipe can pull the shade down and trigger the privacy
+                // shield; let "back" close it again, but nothing else.
+                val allowed = !ScreenCastService.isPrivacyPaused ||
+                    (action == AccessibilityService.GLOBAL_ACTION_BACK &&
+                        ScreenCastService.isPausedByNotificationShade())
+                result.success(
+                    action != null && service != null && ScreenCastService.isRunning &&
+                        allowed && service.performGlobalAction(action)
+                )
             }
 
             "injectRemoteTap" -> {
@@ -500,8 +542,7 @@ class MainActivity : FlutterActivity() {
         val results = ArrayList<Map<String, Any>>()
 
         val cameraKeywords = listOf(
-            "camera", "cam", "photo", "meitu", "beauty", "qingyan", "lightroom",
-            "blackmagic", "proshot", "gcam", "opencamera", "相机", "美颜", "轻颜", "一甜", "醒图", "无他"
+            "camera", "gcam", "b612", "blackmagic", "proshot", "相机", "轻颜", "一甜", "无他"
         )
 
         for (ri in launcherApps) {

@@ -328,7 +328,15 @@ class HostSessionController extends Notifier<HostSessionState> {
 
   // --- Screen Cast & System OEM Camera Controls ---
 
-  Future<void> startScreenCast({bool openCamera = true}) async {
+  /// The Host chose to cast although the whitelist cannot work yet. Remembered
+  /// so that a cast requested later by the Viewer behaves the same.
+  bool _allowUnprotected = false;
+
+  Future<void> startScreenCast({
+    bool openCamera = true,
+    bool? allowUnprotected,
+  }) async {
+    _allowUnprotected = allowUnprotected ?? _allowUnprotected;
     await _castBridge.updateWhitelist(
       enabled: state.screenInfo.whitelistEnabled,
       packages: state.whitelistedPackages,
@@ -337,7 +345,10 @@ class HostSessionController extends Notifier<HostSessionState> {
     await _castBridge.setViewerCount(state.connectedViewers);
 
     final bool started =
-        await _castBridge.startScreenCast(openCamera: openCamera);
+        await _castBridge.startScreenCast(
+      openCamera: openCamera,
+      allowUnprotected: _allowUnprotected,
+    );
     if (_disposed) return;
 
     if (!started) {
@@ -525,6 +536,15 @@ class HostSessionController extends Notifier<HostSessionState> {
         );
         _broadcastScreenInfo();
 
+      case 'accessibility_changed':
+        if (event['enabled'] == true) _allowUnprotected = false;
+        state = state.copyWith(
+          screenInfo: state.screenInfo.copyWith(
+            accessibilityEnabled: event['enabled'] as bool?,
+          ),
+        );
+        _broadcastScreenInfo();
+
       case 'camera_launch':
         _reportCameraLaunch(
           CameraLaunchStatus.parse(event['status'] as String?),
@@ -626,6 +646,20 @@ class HostSessionController extends Notifier<HostSessionState> {
     switch (msg.type) {
       case ProtocolMessage.typeHello:
         _broadcastScreenInfo();
+
+      case ProtocolMessage.typeTouch:
+        await _castBridge.injectTouch(
+          msg.payload['events'] as List<dynamic>? ?? const <dynamic>[],
+        );
+
+      case ProtocolMessage.typeGlobalAction:
+        final bool done = await _castBridge
+            .performGlobalAction(msg.payload['action']?.toString() ?? '');
+        if (!done && !_disposed) {
+          _server.broadcastControl(
+            ProtocolMessage.hostNotice('主机当前不允许这个操作'),
+          );
+        }
 
       case ProtocolMessage.typeRemoteTap:
         final double x = (msg.payload['x'] as num?)?.toDouble() ?? 0.5;

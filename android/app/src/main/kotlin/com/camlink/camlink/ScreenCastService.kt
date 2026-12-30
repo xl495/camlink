@@ -61,6 +61,18 @@ class ScreenCastService : Service() {
         @Volatile
         var whitelistedPackages: Set<String> = emptySet()
 
+        /** User knowingly started casting without the whitelist being able to work. */
+        @Volatile
+        var allowUnprotected: Boolean = false
+
+        /** Only the notification shade covers the shared app, so it is safe to close. */
+        fun isPausedByNotificationShade(): Boolean {
+            val own = activeService?.packageName
+            val blockers = CamLinkAccessibilityService.visiblePackages
+                .filter { it != own && it !in whitelistedPackages }
+            return isPrivacyPaused && blockers == listOf(CamLinkAccessibilityService.SYSTEM_UI)
+        }
+
         /** Capture size of the SHORT screen edge, so "1080P" really is 1080 px wide. */
         @Volatile
         var targetShortSide: Int = 720
@@ -246,6 +258,12 @@ class ScreenCastService : Service() {
         CamLinkAccessibilityService.onForegroundAppChanged = { pkg ->
             evaluateWhitelistState(pkg)
         }
+        CamLinkAccessibilityService.onEnabledChanged = { enabled ->
+            // The whitelist works from now on; losing it later must hide the picture.
+            if (enabled) allowUnprotected = false
+            evaluateWhitelistState(CamLinkAccessibilityService.currentForegroundPackage)
+            emitEvent(mapOf("event" to "accessibility_changed", "enabled" to enabled))
+        }
         evaluateWhitelistState(CamLinkAccessibilityService.currentForegroundPackage)
 
         setupVirtualDisplay()
@@ -405,14 +423,18 @@ class ScreenCastService : Service() {
         val paused: Boolean
         val reason: String
 
-        if (!whitelistEnabled || !CamLinkAccessibilityService.isEnabled()) {
+        if (!whitelistEnabled) {
             paused = false
             reason = ""
-        } else if (foregroundPkg.isBlank() || foregroundPkg == packageName) {
+        } else if (!CamLinkAccessibilityService.isEnabled()) {
+            // Without accessibility we cannot see which app is open: hide by default.
+            paused = !allowUnprotected
+            reason = if (paused) "主机的无障碍服务已关闭，白名单无法判断当前应用，画面已隐藏" else ""
+        } else if (CamLinkAccessibilityService.visiblePackages.all {
+                it == packageName || it in whitelistedPackages
+            }
+        ) {
             // CamLink itself is always safe (shows pairing / camera launch screen)
-            paused = false
-            reason = ""
-        } else if (whitelistedPackages.contains(foregroundPkg)) {
             paused = false
             reason = ""
         } else {
@@ -422,6 +444,9 @@ class ScreenCastService : Service() {
 
         if (paused != isPrivacyPaused) {
             isPrivacyPaused = paused
+            if (paused) {
+                CamLinkAccessibilityService.instance?.touchInjector?.releaseAll()
+            }
             overlayManager?.updateStatus(paused, viewerCount)
             emitEvent(
                 mapOf(
@@ -582,6 +607,8 @@ class ScreenCastService : Service() {
         isRunning = false
         isPrivacyPaused = false
         CamLinkAccessibilityService.onForegroundAppChanged = null
+        CamLinkAccessibilityService.onEnabledChanged = null
+        CamLinkAccessibilityService.instance?.touchInjector?.releaseAll()
         stopGalleryObserver()
         overlayManager?.hide()
         stopProjectionOnly()

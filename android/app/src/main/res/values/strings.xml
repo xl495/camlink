@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_service_description">用于双机投屏拍照：1) 允许副机远程点击/滑动操作你的系统原相机；2) 实时识别当前前台应用，当你切出白名单相机应用时自动黑屏隐藏隐私并锁定远程触控。</string>
+    <string name="accessibility_service_description">用于双机投屏拍照：1) 允许副机远程操作你正在共享的屏幕（点按、拖动、长按、双指缩放、返回）；2) 识别屏幕上正在显示哪些应用（只读取应用名，不读取内容），当你切出白名单应用时自动黑屏隐藏隐私并锁定远程触控。</string>
 </resources>

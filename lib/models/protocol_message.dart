@@ -125,6 +125,26 @@ class CapturedMediaItem {
 }
 
 /// Envelope for all bidirectional JSON control messages sent over Local WebSocket.
+/// Order matters: the index is the value understood by `RemoteTouchInjector.kt`.
+enum RemoteTouchAction { down, move, up, keepAlive }
+
+class RemoteTouchEvent {
+  const RemoteTouchEvent(this.id, this.action, this.point);
+
+  final int id;
+  final RemoteTouchAction action;
+
+  /// Normalized 0..1 position on the Host's screen.
+  final Offset point;
+
+  List<num> toJson() => <num>[
+        id,
+        action.index,
+        double.parse(point.dx.clamp(0.0, 1.0).toStringAsFixed(4)),
+        double.parse(point.dy.clamp(0.0, 1.0).toStringAsFixed(4)),
+      ];
+}
+
 class ProtocolMessage {
   const ProtocolMessage({
     required this.type,
@@ -154,6 +174,12 @@ class ProtocolMessage {
   static const String typeRemoteTap = 'cmd_remote_tap';
   static const String typeRemoteSwipe = 'cmd_remote_swipe';
   static const String typeRemoteShutter = 'cmd_remote_shutter';
+
+  /// Live fingers: `events` is an ordered list of `[id, action, x, y]`.
+  static const String typeTouch = 'cmd_touch';
+
+  /// System navigation: `back`, `home` or `recents`.
+  static const String typeGlobalAction = 'cmd_global_action';
   static const String typeOpenCamera = 'cmd_open_camera';
   static const String typeSetStreamQuality = 'cmd_set_stream_quality';
 
@@ -189,6 +215,21 @@ class ProtocolMessage {
           'x': normX.clamp(0.0, 1.0),
           'y': normY.clamp(0.0, 1.0),
         },
+      );
+
+  static ProtocolMessage touch(List<RemoteTouchEvent> events) =>
+      ProtocolMessage(
+        type: typeTouch,
+        payload: <String, dynamic>{
+          'events': <List<num>>[
+            for (final RemoteTouchEvent e in events) e.toJson(),
+          ],
+        },
+      );
+
+  static ProtocolMessage globalAction(String action) => ProtocolMessage(
+        type: typeGlobalAction,
+        payload: <String, dynamic>{'action': action},
       );
 
   static ProtocolMessage remoteSwipe({
